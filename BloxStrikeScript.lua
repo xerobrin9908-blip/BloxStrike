@@ -732,7 +732,6 @@ local function hasLineOfSight(origin, targetChar, point, cam, localChar)
     if localChar then
         baseFilter[2] = localChar
     end
-
     for _ = 1, 5 do
         local startOrigin = origin + unit * startDist
         local remaining = total - startDist
@@ -1242,7 +1241,6 @@ local function updateEspPlayer(plr, st, cam, vp, now)
         charLive = true
         st.culledBadPos = nil
     elseif char and inWorkspace then
-      
         local rootPos = root and root.Position
         if rootPos then
             local bad = st.culledBadPos
@@ -1321,7 +1319,6 @@ local function updateEspPlayer(plr, st, cam, vp, now)
         snap.headPos = head and head.Position or nil
         snap.headSizeY = head and head.Size.Y or nil
     elseif char then
-      
         local snap = st.snapshot
         if not snap or snap.char ~= char then
             local parts = scanEspParts(char)
@@ -1513,8 +1510,7 @@ end
 local SOUND_MARK_TTL = 4.0
 local SOUND_MARK_MAX = 16
 local SOUND_POLL_INTERVAL = 0.1
-local SOUND_DEDUPE_DIST2 = 64
-local SOUND_DEDUPE_WINDOW = 0.6
+local SOUND_CLUSTER_DIST2 = 100
 local SOUND_MARK_HALF_X = 1.0
 local SOUND_MARK_HALF_Y = 1.8
 local SOUND_MARK_HALF_Z = 1.0
@@ -1542,21 +1538,37 @@ local function pruneSoundMarks(now)
 end
 
 local function addSoundMark(pos, now)
+    local best, bestDist = nil, math.huge
     for i = 1, #soundMarks do
         local m = soundMarks[i]
-        if now - m.t <= SOUND_DEDUPE_WINDOW then
-            local dx, dy, dz = m.pos.X - pos.X, m.pos.Y - pos.Y, m.pos.Z - pos.Z
-            if dx * dx + dy * dy + dz * dz <= SOUND_DEDUPE_DIST2 then
-                m.pos = pos
-                m.t = now
-                return
+        if now - m.t <= SOUND_MARK_TTL then
+            local dx, dy, dz = m.x - pos.X, m.y - pos.Y, m.z - pos.Z
+            local d2 = dx * dx + dy * dy + dz * dz
+            if d2 <= SOUND_CLUSTER_DIST2 and d2 < bestDist then
+                best, bestDist = m, d2
             end
         end
+    end
+    if best then
+        best.n = best.n + 1
+        best.x = best.x + (pos.X - best.x) / best.n
+        best.y = best.y + (pos.Y - best.y) / best.n
+        best.z = best.z + (pos.Z - best.z) / best.n
+        best.pos = Vector3.new(best.x, best.y, best.z)
+        best.t = now
+        return
     end
     if #soundMarks >= SOUND_MARK_MAX then
         table.remove(soundMarks, 1)
     end
-    soundMarks[#soundMarks + 1] = { pos = pos, t = now }
+    soundMarks[#soundMarks + 1] = {
+        pos = pos,
+        x = pos.X,
+        y = pos.Y,
+        z = pos.Z,
+        n = 1,
+        t = now,
+    }
 end
 
 local function pollSoundMarks(now)
@@ -1569,7 +1581,6 @@ local function pollSoundMarks(now)
             local item = children[i]
             if item.Name == "Sound" and item:IsA("BasePart") and not knownSoundParts[item] then
                 knownSoundParts[item] = true
-  
                 if not firstPoll then
                     local pos = item.Position
                     if typeof(pos) == "Vector3" then
@@ -3241,7 +3252,6 @@ end
 
 refreshAllUI()
 
-
 local sep = Instance.new("Frame")
 sep.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
 sep.BorderSizePixel = 0
@@ -3400,7 +3410,6 @@ local function setLocalCharHidden(char, hidden)
             hiddenLocalScanAt = now
             hideLocalCharParts(char)
         elseif now - hiddenLocalScanAt >= 0.5 then
-            
             hiddenLocalScanAt = now
             hideLocalCharParts(char)
         end
@@ -3623,7 +3632,6 @@ local function onFrame(dt)
         end
     end
 
-   
     local rot = cam.CFrame.Rotation
     local chestPos, charLook = nil, nil
     if CONFIG.cam_enabled and localChar and not isPlayerDead(LocalPlayer, localChar) then
@@ -3664,7 +3672,7 @@ local function onFrame(dt)
             end
         end
     end
-  
+
     local aimHeld = CONFIG.aim_enabled
         and isWindowActive()
         and UserInputService:GetFocusedTextBox() == nil
@@ -3686,7 +3694,6 @@ local function onFrame(dt)
                 aimState.active = true
                 aimState.dir = curCF.LookVector
             else
-        
                 local alpha = 1 - math.exp(-dt * 26 / math.max(CONFIG.aim_smooth, 1))
                 local nextDir = aimState.dir:Lerp(wantDir, math.clamp(alpha, 0, 1))
                 if nextDir.Magnitude > 1e-4 then
@@ -3702,7 +3709,6 @@ local function onFrame(dt)
             resetAimState()
         end
     elseif aimHeld and not aimPoint then
-  
         if aimState.active and aimState.dir then
             if not aimState.lostAt then
                 aimState.lostAt = now
@@ -3714,7 +3720,6 @@ local function onFrame(dt)
         resetAimState()
     end
 
-  
     if fovCircle then
         if CONFIG.aim_enabled and CONFIG.aim_fovcircle then
             fovCircle.Visible = true
@@ -3727,7 +3732,6 @@ local function onFrame(dt)
     end
     CONFIG._u.updateCrosshair(vp, aimActive)
 
-   
     espCount = 0
     visibleRootCount = 0
     if DrawingLib then
@@ -3812,7 +3816,6 @@ local function onFrame(dt)
         end
     end
 
- 
     if not CONFIG.util_grenade_warn then
         CONFIG._u.warnAccum = 0
         CONFIG._u.refreshGrenadeWarnings(cam, now)
@@ -3845,7 +3848,6 @@ local function onFrame(dt)
         end
     end
 
-  
     statusAccum = statusAccum + dt
     if statusAccum >= 0.15 and statusLabel then
         statusAccum = 0
@@ -4005,7 +4007,7 @@ local function destroy()
     if env and env.FLauncherRB == api then
         env.FLauncherRB = nil
     end
-   
+    print("[F Launcher RB] выгружен")
 end
 
 api = { destroy = destroy }
@@ -4026,4 +4028,5 @@ end
 if not DrawingLib then
     warn("[F Launcher RB] Drawing API не найден — ESP и круг FOV отключены")
 end
--- 67 я люблю дипсик 
+print(string.format("[F Launcher RB] загружен (%s). Меню: RightShift. Клавиша прицела: %s", execName, bindText(CONFIG.aim_bind)))
+-- 67 я люблю дипсик
