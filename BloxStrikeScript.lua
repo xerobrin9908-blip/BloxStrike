@@ -1510,81 +1510,83 @@ end
 local SOUND_MARK_TTL = 4.0
 local SOUND_MARK_MAX = 16
 local SOUND_POLL_INTERVAL = 0.1
-local SOUND_CLUSTER_DIST2 = 100
-local SOUND_MARK_HALF_X = 1.0
-local SOUND_MARK_HALF_Y = 1.8
-local SOUND_MARK_HALF_Z = 1.0
-local SOUND_MARK_LIFT_Y = 1.6
 
 local soundMarks = {}
-local knownSoundParts = setmetatable({}, { __mode = "k" })
+local fireMarkByFolder = setmetatable({}, { __mode = "k" })
 local soundPollAccum = 0
-local soundInitialized = false
 
 local function pruneSoundMarks(now)
-    local write = 1
-    for i = 1, #soundMarks do
+    for i = #soundMarks, 1, -1 do
         local m = soundMarks[i]
-        if now - m.t <= SOUND_MARK_TTL then
-            if write ~= i then
-                soundMarks[write] = m
+        if now - m.t > SOUND_MARK_TTL then
+            if m.folder then
+                fireMarkByFolder[m.folder] = nil
             end
-            write = write + 1
+            local last = #soundMarks
+            if i ~= last then
+                soundMarks[i] = soundMarks[last]
+            end
+            soundMarks[last] = nil
         end
     end
-    for i = write, #soundMarks do
-        soundMarks[i] = nil
-    end
-end
-
-local function addSoundMark(pos, now)
-    local best, bestDist = nil, math.huge
-    for i = 1, #soundMarks do
-        local m = soundMarks[i]
-        if now - m.t <= SOUND_MARK_TTL then
-            local dx, dy, dz = m.x - pos.X, m.y - pos.Y, m.z - pos.Z
-            local d2 = dx * dx + dy * dy + dz * dz
-            if d2 <= SOUND_CLUSTER_DIST2 and d2 < bestDist then
-                best, bestDist = m, d2
-            end
-        end
-    end
-    if best then
-        best.n = best.n + 1
-        best.x = best.x + (pos.X - best.x) / best.n
-        best.y = best.y + (pos.Y - best.y) / best.n
-        best.z = best.z + (pos.Z - best.z) / best.n
-        best.pos = Vector3.new(best.x, best.y, best.z)
-        best.t = now
-        return
-    end
-    if #soundMarks >= SOUND_MARK_MAX then
-        table.remove(soundMarks, 1)
-    end
-    soundMarks[#soundMarks + 1] = {
-        pos = pos,
-        x = pos.X,
-        y = pos.Y,
-        z = pos.Z,
-        n = 1,
-        t = now,
-    }
 end
 
 local function pollSoundMarks(now)
     local debris = Workspace:FindFirstChild("Debris")
-    local firstPoll = not soundInitialized
-    soundInitialized = true
     if debris then
         local children = debris:GetChildren()
         for i = 1, #children do
             local item = children[i]
-            if item.Name == "Sound" and item:IsA("BasePart") and not knownSoundParts[item] then
-                knownSoundParts[item] = true
-                if not firstPoll then
-                    local pos = item.Position
-                    if typeof(pos) == "Vector3" then
-                        addSoundMark(pos, now)
+            if item:IsA("Folder") and string.sub(item.Name, 1, 10) == "VoxelFire_" then
+                local parts = item:GetChildren()
+                local minX, minY, minZ = math.huge, math.huge, math.huge
+                local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+                local any = false
+                for j = 1, #parts do
+                    local p = parts[j]
+                    if p:IsA("BasePart") then
+                        local pos = p.Position
+                        local sz = p.Size
+                        local hx, hy, hz = sz.X * 0.5, sz.Y * 0.5, sz.Z * 0.5
+                        if pos.X - hx < minX then minX = pos.X - hx end
+                        if pos.Y - hy < minY then minY = pos.Y - hy end
+                        if pos.Z - hz < minZ then minZ = pos.Z - hz end
+                        if pos.X + hx > maxX then maxX = pos.X + hx end
+                        if pos.Y + hy > maxY then maxY = pos.Y + hy end
+                        if pos.Z + hz > maxZ then maxZ = pos.Z + hz end
+                        any = true
+                    end
+                end
+                if any then
+                    local cx, cy, cz = (minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5
+                    local hx = math.clamp((maxX - minX) * 0.5, 1, 30)
+                    local hy = math.clamp((maxY - minY) * 0.5, 1.8, 30)
+                    local hz = math.clamp((maxZ - minZ) * 0.5, 1, 30)
+                    local m = fireMarkByFolder[item]
+                    if not m then
+                        m = {
+                            pos = Vector3.new(cx, cy, cz),
+                            hx = hx,
+                            hy = hy,
+                            hz = hz,
+                            t = now,
+                            born = now,
+                            folder = item,
+                        }
+                        if #soundMarks >= SOUND_MARK_MAX then
+                            local old = table.remove(soundMarks, 1)
+                            if old and old.folder then
+                                fireMarkByFolder[old.folder] = nil
+                            end
+                        end
+                        soundMarks[#soundMarks + 1] = m
+                        fireMarkByFolder[item] = m
+                    else
+                        m.pos = Vector3.new(cx, cy, cz)
+                        m.hx = hx
+                        m.hy = hy
+                        m.hz = hz
+                        m.t = now
                     end
                 end
             end
@@ -1681,8 +1683,8 @@ local function updateSoundMarks(cam, vp, now, visibleRoots, visibleRootCount, lo
     local screenW, screenH = vp.X, vp.Y
     for i = 1, #soundMarks do
         local m = soundMarks[i]
-        local age = now - m.t
-        if age <= SOUND_MARK_TTL then
+        local age = now - (m.born or m.t)
+        if now - m.t <= SOUND_MARK_TTL then
             local pos = m.pos
             local dx, dy, dz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
             local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -1694,28 +1696,21 @@ local function updateSoundMarks(cam, vp, now, visibleRoots, visibleRootCount, lo
                 end
             end
             if not skip then
-                for j = 1, visibleRootCount do
-                    local rp = visibleRoots[j]
-                    local rx, ry, rz = rp.X - pos.X, rp.Y - pos.Y, rp.Z - pos.Z
-                    if rx * rx + ry * ry + rz * rz <= 100 then
-                        skip = true
-                        break
-                    end
-                end
-            end
-            if not skip then
                 local cxw = pos.X
-                local cyw = pos.Y + SOUND_MARK_LIFT_Y
+                local cyw = pos.Y
                 local czw = pos.Z
+                local hx = m.hx or 1
+                local hy = m.hy or 1.8
+                local hz = m.hz or 1
                 local minX, minY = math.huge, math.huge
                 local maxX, maxY = -math.huge, -math.huge
                 local anyPt = false
                 for ix = -1, 1, 2 do
-                    local px = cxw + ix * SOUND_MARK_HALF_X
+                    local px = cxw + ix * hx
                     for iy = -1, 1, 2 do
-                        local py = cyw + iy * SOUND_MARK_HALF_Y
+                        local py = cyw + iy * hy
                         for iz = -1, 1, 2 do
-                            local pz = czw + iz * SOUND_MARK_HALF_Z
+                            local pz = czw + iz * hz
                             local pt = cam:WorldToViewportPoint(Vector3.new(px, py, pz))
                             if pt.Z > 0.05 then
                                 anyPt = true
@@ -2527,10 +2522,46 @@ local function applyColorCorrection()
     colorCorrection.Contrast = CONFIG.vis_contrast / 100
 end
 
+CONFIG._smoke = { folders = {}, accum = 0 }
+
+function CONFIG._smoke.restore()
+    if next(CONFIG._smoke.folders) == nil then
+        return
+    end
+    for folder, parent in pairs(CONFIG._smoke.folders) do
+        pcall(function()
+            folder.Parent = parent
+        end)
+    end
+    table.clear(CONFIG._smoke.folders)
+end
+
+function CONFIG._smoke.suppress()
+    local debris = Workspace:FindFirstChild("Debris")
+    if not debris then
+        return
+    end
+    local children = debris:GetChildren()
+    for i = 1, #children do
+        local item = children[i]
+        if item:IsA("Folder") and string.sub(item.Name, 1, 11) == "VoxelSmoke_" and CONFIG._smoke.folders[item] == nil then
+            CONFIG._smoke.folders[item] = debris
+            pcall(function()
+                item.Parent = nil
+            end)
+        end
+    end
+end
+
 local function applyVisuals()
     applyColorCorrection()
     local index = math.clamp(math.floor((tonumber(CONFIG.vis_sky) or 1) + 0.5), 1, #SKY_PRESETS)
     applySkyPreset(index)
+    if CONFIG.util_nofog then
+        CONFIG._smoke.suppress()
+    else
+        CONFIG._smoke.restore()
+    end
 end
 
 local function destroyVisuals()
@@ -2541,6 +2572,7 @@ local function destroyVisuals()
         colorCorrection = nil
     end
     restoreSkyEnvironment()
+    CONFIG._smoke.restore()
 end
 
 applyVisuals()
@@ -3630,6 +3662,14 @@ local function onFrame(dt)
         if atmosphereObject and atmosphereObject.Parent and atmosphereObject.Density ~= 0 then
             atmosphereObject.Density = 0
         end
+        CONFIG._smoke.accum = CONFIG._smoke.accum + dt
+        if CONFIG._smoke.accum >= 0.1 then
+            CONFIG._smoke.accum = 0
+            CONFIG._smoke.suppress()
+        end
+    elseif next(CONFIG._smoke.folders) ~= nil then
+        CONFIG._smoke.accum = 0
+        CONFIG._smoke.restore()
     end
 
     local rot = cam.CFrame.Rotation
@@ -3959,8 +3999,7 @@ local function destroy()
         markStates[i] = nil
     end
     table.clear(soundMarks)
-    table.clear(knownSoundParts)
-    soundInitialized = false
+    table.clear(fireMarkByFolder)
     clearGrenades()
     table.clear(botDescriptors)
     table.clear(botList)
