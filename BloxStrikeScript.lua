@@ -2522,33 +2522,212 @@ local function applyColorCorrection()
     colorCorrection.Contrast = CONFIG.vis_contrast / 100
 end
 
-CONFIG._smoke = { folders = {}, accum = 0 }
+CONFIG._smoke = {
+    folders = setmetatable({}, { __mode = "k" }),
+    emitters = setmetatable({}, { __mode = "k" }),
+    atmospheres = setmetatable({}, { __mode = "k" }),
+    accum = 0,
+}
 
-function CONFIG._smoke.restore()
-    if next(CONFIG._smoke.folders) == nil then
+function CONFIG._smoke.isSmokeName(name)
+    if type(name) ~= "string" then
+        return false
+    end
+    local lower = string.lower(name)
+    return string.find(lower, "smoke", 1, true) ~= nil or string.find(lower, "fog", 1, true) ~= nil
+end
+
+function CONFIG._smoke.disableEmitters(root)
+    local ok, descendants = pcall(function()
+        return root:GetDescendants()
+    end)
+    if not ok or not descendants then
         return
     end
-    for folder, parent in pairs(CONFIG._smoke.folders) do
-        pcall(function()
-            folder.Parent = parent
-        end)
+    for i = 1, #descendants do
+        local d = descendants[i]
+        local cls = d.ClassName
+        if cls == "ParticleEmitter" or cls == "Smoke" or cls == "Fire" or cls == "Sparkles" or cls == "Trail" or cls == "Beam" then
+            local cur = d.Enabled
+            if cur ~= nil then
+                if CONFIG._smoke.emitters[d] == nil then
+                    CONFIG._smoke.emitters[d] = cur
+                end
+                if cur ~= false then
+                    pcall(function()
+                        d.Enabled = false
+                    end)
+                end
+            end
+        end
     end
-    table.clear(CONFIG._smoke.folders)
+end
+
+function CONFIG._smoke.hide(item, parent)
+    if item == nil or CONFIG._smoke.folders[item] ~= nil then
+        return
+    end
+    local target = parent or item.Parent
+    CONFIG._smoke.folders[item] = target
+    pcall(function()
+        CONFIG._smoke.disableEmitters(item)
+    end)
+    local ok = pcall(function()
+        item.Parent = nil
+    end)
+    if not ok then
+        CONFIG._smoke.folders[item] = nil
+    end
+end
+
+function CONFIG._smoke.applyAtmospheres()
+    local ok, children = pcall(function()
+        return Lighting:GetChildren()
+    end)
+    if not ok or not children then
+        return
+    end
+    for i = 1, #children do
+        local obj = children[i]
+        if obj.ClassName == "Atmosphere" then
+            if CONFIG._smoke.atmospheres[obj] == nil then
+                CONFIG._smoke.atmospheres[obj] = {
+                    density = obj.Density,
+                    offset = obj.Offset,
+                    color = obj.Color,
+                    decay = obj.Decay,
+                    glare = obj.Glare,
+                    haze = obj.Haze,
+                }
+            end
+            if obj.Density ~= 0 then
+                pcall(function() obj.Density = 0 end)
+            end
+            if obj.Haze ~= 0 then
+                pcall(function() obj.Haze = 0 end)
+            end
+            if obj.Glare ~= 0 then
+                pcall(function() obj.Glare = 0 end)
+            end
+        elseif obj ~= colorCorrection and CONFIG._smoke.isSmokeName(obj.Name) then
+            local cur = obj.Enabled
+            if cur ~= nil then
+                if CONFIG._smoke.emitters[obj] == nil then
+                    CONFIG._smoke.emitters[obj] = cur
+                end
+                if cur ~= false then
+                    pcall(function() obj.Enabled = false end)
+                end
+            end
+        end
+    end
+end
+
+function CONFIG._smoke.restore()
+    local folders = CONFIG._smoke.folders
+    if next(folders) ~= nil then
+        for item, parent in pairs(folders) do
+            if parent ~= nil then
+                pcall(function()
+                    item.Parent = parent
+                end)
+            end
+        end
+        table.clear(folders)
+    end
+    local emitters = CONFIG._smoke.emitters
+    if next(emitters) ~= nil then
+        for obj, enabled in pairs(emitters) do
+            if enabled ~= nil then
+                pcall(function()
+                    obj.Enabled = enabled
+                end)
+            end
+        end
+        table.clear(emitters)
+    end
+    local atmospheres = CONFIG._smoke.atmospheres
+    if next(atmospheres) ~= nil then
+        for obj, saved in pairs(atmospheres) do
+            pcall(function()
+                obj.Density = saved.density
+                obj.Offset = saved.offset
+                obj.Color = saved.color
+                obj.Decay = saved.decay
+                obj.Glare = saved.glare
+                obj.Haze = saved.haze
+            end)
+        end
+        table.clear(atmospheres)
+    end
 end
 
 function CONFIG._smoke.suppress()
     local debris = Workspace:FindFirstChild("Debris")
-    if not debris then
-        return
+    if debris then
+        local children = debris:GetChildren()
+        for i = 1, #children do
+            local item = children[i]
+            if item:IsA("Folder") and string.sub(item.Name, 1, 11) == "VoxelSmoke_" then
+                CONFIG._smoke.hide(item, debris)
+            elseif CONFIG._smoke.isSmokeName(item.Name) and (item:IsA("BasePart") or item:IsA("Folder") or item:IsA("Model")) then
+                CONFIG._smoke.hide(item, debris)
+            end
+        end
     end
-    local children = debris:GetChildren()
-    for i = 1, #children do
-        local item = children[i]
-        if item:IsA("Folder") and string.sub(item.Name, 1, 11) == "VoxelSmoke_" and CONFIG._smoke.folders[item] == nil then
-            CONFIG._smoke.folders[item] = debris
-            pcall(function()
-                item.Parent = nil
-            end)
+    local okW, topChildren = pcall(function()
+        return Workspace:GetChildren()
+    end)
+    if okW and topChildren then
+        for i = 1, #topChildren do
+            local item = topChildren[i]
+            local nm = item.Name
+            if type(nm) == "string" and (string.sub(nm, 1, 11) == "VoxelSmoke_" or string.sub(nm, 1, 10) == "VoxelSmoke") then
+                CONFIG._smoke.hide(item, Workspace)
+            end
+        end
+    end
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local okC, camChildren = pcall(function()
+            return cam:GetChildren()
+        end)
+        if okC and camChildren then
+            for i = 1, #camChildren do
+                local item = camChildren[i]
+                if CONFIG._smoke.isSmokeName(item.Name) then
+                    pcall(function()
+                        CONFIG._smoke.disableEmitters(item)
+                    end)
+                end
+            end
+        end
+    end
+    local pg = nil
+    local okPg, found = pcall(function()
+        return LocalPlayer:FindFirstChild("PlayerGui")
+    end)
+    if okPg and found then
+        pg = found
+    else
+        local okDirect, direct = pcall(function()
+            return LocalPlayer.PlayerGui
+        end)
+        if okDirect and direct then
+            pg = direct
+        end
+    end
+    if pg then
+        local okG, guiChildren = pcall(function()
+            return pg:GetChildren()
+        end)
+        if okG and guiChildren then
+            for i = 1, #guiChildren do
+                local item = guiChildren[i]
+                if CONFIG._smoke.isSmokeName(item.Name) then
+                    CONFIG._smoke.hide(item, pg)
+                end
+            end
         end
     end
 end
@@ -2559,6 +2738,7 @@ local function applyVisuals()
     applySkyPreset(index)
     if CONFIG.util_nofog then
         CONFIG._smoke.suppress()
+        CONFIG._smoke.applyAtmospheres()
     else
         CONFIG._smoke.restore()
     end
@@ -3659,9 +3839,7 @@ local function onFrame(dt)
         if Lighting.FogEnd ~= 100000 then
             Lighting.FogEnd = 100000
         end
-        if atmosphereObject and atmosphereObject.Parent and atmosphereObject.Density ~= 0 then
-            atmosphereObject.Density = 0
-        end
+        CONFIG._smoke.applyAtmospheres()
         CONFIG._smoke.accum = CONFIG._smoke.accum + dt
         if CONFIG._smoke.accum >= 0.1 then
             CONFIG._smoke.accum = 0
