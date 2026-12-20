@@ -1,0 +1,4029 @@
+-- сделано bot discord или mimo2.5
+
+local function getExecutorEnv()
+    if type(getgenv) == "function" then
+        local ok, env = pcall(getgenv)
+        if ok and type(env) == "table" then
+            return env
+        end
+    end
+    return nil
+end
+
+local execEnv = getExecutorEnv()
+if execEnv and execEnv.FLauncherRB and type(execEnv.FLauncherRB.destroy) == "function" then
+    pcall(execEnv.FLauncherRB.destroy)
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local LocalPlayer = Players.LocalPlayer
+
+local DrawingLib = Drawing
+local RENDER_STEP_NAME = "FLauncherRB_CameraStep"
+local CONFIG_FILE = "FLauncherRB_configs.json"
+local LEGACY_CONFIG_FILE = "FLauncherRB.json"
+
+local function getAttr(inst, name)
+    if inst == nil then
+        return nil
+    end
+    return inst:GetAttribute(name)
+end
+
+local function readNumberAttr(inst, name)
+    if inst == nil then
+        return nil
+    end
+    local value = inst:GetAttribute(name)
+    if type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge then
+        return value
+    end
+    return nil
+end
+
+local function normalizeGamemodeValue(mode)
+    if type(mode) ~= "string" then
+        return ""
+    end
+    return (string.lower(mode):gsub("[%s_%-]", ""))
+end
+
+local cachedGamemodeRaw = nil
+local cachedGamemodeNorm = ""
+local function normalizeGamemode()
+    local raw = getAttr(Workspace, "Gamemode")
+    if raw ~= cachedGamemodeRaw then
+        cachedGamemodeRaw = raw
+        cachedGamemodeNorm = normalizeGamemodeValue(raw)
+    end
+    return cachedGamemodeNorm
+end
+
+local function isFfaModeValue(mode)
+    return mode == "deathmatch" or mode == "ffa" or mode == "freeforall"
+end
+
+local function isFfaMode()
+    return isFfaModeValue(normalizeGamemode())
+end
+
+local function isValidCharacter(char)
+    return typeof(char) == "Instance" and char.Parent ~= nil and char:IsDescendantOf(Workspace)
+end
+
+local function isCharPresentationHidden(char)
+    return char ~= nil and char:GetAttribute("ClientCharacterPresentationVisible") == false
+end
+
+local function modelBelongsToPlayer(model, plr)
+    if Players:GetPlayerFromCharacter(model) == plr then
+        return true
+    end
+    local userId = model:GetAttribute("UserId")
+    if userId ~= nil and plr.UserId ~= nil and tostring(userId) == tostring(plr.UserId) then
+        return true
+    end
+    if model.Name == plr.Name then
+        local head = model:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            return true
+        end
+    end
+    return false
+end
+
+local function getPlayerCharacter(plr)
+    local char = plr.Character
+    if isValidCharacter(char) then
+        return char
+    end
+    local folder = Workspace:FindFirstChild("Characters")
+    if folder then
+        for _, model in ipairs(folder:GetChildren()) do
+            if isValidCharacter(model) and modelBelongsToPlayer(model, plr) then
+                return model
+            end
+        end
+    end
+    return nil
+end
+
+local function getPlayerCharacterAny(plr, cachedChar)
+    local char = plr.Character
+    if typeof(char) == "Instance" then
+        return char
+    end
+    if typeof(cachedChar) == "Instance" and cachedChar.Parent ~= nil then
+        return cachedChar
+    end
+    local folder = Workspace:FindFirstChild("Characters")
+    if folder then
+        for _, model in ipairs(folder:GetChildren()) do
+            if modelBelongsToPlayer(model, plr) then
+                return model
+            end
+        end
+    end
+    return nil
+end
+
+local function findCharPart(char, names)
+    if not char then
+        return nil
+    end
+    for _, name in ipairs(names) do
+        local part = char:FindFirstChild(name)
+        if part and part:IsA("BasePart") then
+            return part
+        end
+    end
+    for _, name in ipairs(names) do
+        local part = char:FindFirstChild(name, true)
+        if part and part:IsA("BasePart") then
+            return part
+        end
+    end
+    return nil
+end
+
+local function getHeadPart(char)
+    return findCharPart(char, { "Head" })
+end
+
+local function getTorsoPart(char)
+    return findCharPart(char, { "UpperTorso", "Torso", "LowerTorso" })
+end
+
+local function getRootPart(char)
+    if not char then
+        return nil
+    end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not (root and root:IsA("BasePart")) then
+        root = char.PrimaryPart
+    end
+    if root and root:IsA("BasePart") then
+        return root
+    end
+    return getHeadPart(char)
+end
+
+local RIG_PART_NAMES = {
+    Head = true,
+    UpperTorso = true,
+    LowerTorso = true,
+    Torso = true,
+    ["Left Arm"] = true,
+    ["Right Arm"] = true,
+    ["Left Leg"] = true,
+    ["Right Leg"] = true,
+    LeftUpperArm = true,
+    LeftLowerArm = true,
+    LeftHand = true,
+    RightUpperArm = true,
+    RightLowerArm = true,
+    RightHand = true,
+    LeftUpperLeg = true,
+    LeftLowerLeg = true,
+    LeftFoot = true,
+    RightUpperLeg = true,
+    RightLowerLeg = true,
+    RightFoot = true,
+}
+
+local RIG_SKIP_NAMES = {
+    HumanoidRootPart = true,
+    Hitbox = true,
+    CollisionCapsule = true,
+}
+
+local function scanEspParts(char)
+    local named = {}
+    local all = {}
+    for _, item in ipairs(char:GetDescendants()) do
+        if item:IsA("BasePart") and item.Parent then
+            local name = item.Name
+            if RIG_PART_NAMES[name] then
+                named[#named + 1] = item
+            end
+            if not RIG_SKIP_NAMES[name] then
+                all[#all + 1] = item
+            end
+        end
+    end
+    if #named > 0 then
+        return named
+    end
+    return all
+end
+
+local function isPlayerDead(plr, char)
+    if getAttr(plr, "Dead") == true or getAttr(plr, "IsSpectating") == true then
+        return true
+    end
+    if char and getAttr(char, "Dead") == true then
+        return true
+    end
+    return false
+end
+
+local function getHealth(plr, char, rig)
+    if not char then
+        return 0, 100
+    end
+    local head, torso, root, hum, hitbox
+    if rig then
+        head, torso, root, hum, hitbox = rig.head, rig.torso, rig.root, rig.hum, rig.hitbox
+    else
+        head = getHeadPart(char)
+        torso = getTorsoPart(char)
+        root = getRootPart(char)
+        hitbox = char:FindFirstChild("Hitbox", true)
+        hum = char:FindFirstChildOfClass("Humanoid")
+    end
+    local hp = readNumberAttr(head, "Health")
+    if hp == nil then
+        hp = readNumberAttr(torso, "Health")
+    end
+    if hp == nil then
+        hp = readNumberAttr(root, "Health")
+    end
+    if hp == nil then
+        hp = readNumberAttr(hitbox, "Health")
+    end
+    if hp == nil then
+        hp = readNumberAttr(char, "Health")
+    end
+    if hp == nil then
+        hp = readNumberAttr(plr, "Health")
+    end
+    if hp == nil and hum then
+        hp = hum.Health
+    end
+    if hp == nil then
+        hp = 100
+    end
+    if getAttr(char, "Dead") == true or getAttr(plr, "Dead") == true then
+        hp = 0
+    end
+    local maxHp = readNumberAttr(char, "MaxHealth") or readNumberAttr(plr, "MaxHealth")
+    if maxHp == nil and hum then
+        maxHp = hum.MaxHealth
+    end
+    if maxHp == nil or maxHp <= 0 then
+        maxHp = 100
+    end
+    return hp, maxHp
+end
+
+local function getTeam(plr)
+    local team = getAttr(plr, "Team")
+    if team == nil then
+        team = plr.Team
+    end
+    return team
+end
+
+local function isTeammate(plr)
+    if isFfaMode() then
+        return false
+    end
+    local myTeam = getTeam(LocalPlayer)
+    local otherTeam = getTeam(plr)
+    if myTeam == nil or otherTeam == nil then
+        return false
+    end
+    if myTeam == otherTeam then
+        return true
+    end
+    if typeof(myTeam) == "Instance" and typeof(otherTeam) == "Instance" and myTeam.TeamColor == otherTeam.TeamColor then
+        return true
+    end
+    return false
+end
+
+local COLOR_BG = Color3.fromRGB(18, 18, 24)
+local COLOR_PANEL = Color3.fromRGB(26, 26, 34)
+local COLOR_LINE = Color3.fromRGB(48, 48, 62)
+local COLOR_TEXT = Color3.fromRGB(242, 242, 247)
+local COLOR_DIM = Color3.fromRGB(154, 154, 170)
+local COLOR_ACCENT = Color3.fromRGB(124, 92, 255)
+local COLOR_DANGER = Color3.fromRGB(255, 105, 97)
+local FONT = Enum.Font.Gotham
+local FONT_MED = Enum.Font.GothamMedium
+local FONT_BOLD = Enum.Font.GothamBold
+
+local CONFIG = {
+    aim_enabled = true,
+    aim_head = true,
+    aim_walls = true,
+    aim_team = true,
+    aim_fov = 160,
+    aim_smooth = 3,
+    aim_fovcircle = true,
+    aim_always = false,
+    aim_bind = "mouse:MouseButton2",
+    esp_enabled = true,
+    esp_names = true,
+    esp_dist = true,
+    esp_hp = true,
+    esp_tracer = true,
+    esp_head = true,
+    esp_maxdist = 1200,
+    esp_grenade_path = true,
+    cam_enabled = false,
+    cam_fov = 75,
+    cam_offset = 0.35,
+    vis_cc = false,
+    vis_tint_hue = 210,
+    vis_tint_strength = 0,
+    vis_sat = 0,
+    vis_bright = 0,
+    vis_contrast = 0,
+    vis_sky = 1,
+    vis_fov_enabled = false,
+    vis_fov = 90,
+    util_antiflash = true,
+    util_nofog = false,
+    util_crosshair = false,
+    util_crosshair_size = 9,
+    util_crosshair_gap = 4,
+    util_fps = false,
+    util_grenade_warn = false,
+}
+
+local DEFAULT_CONFIG = {}
+for key, value in pairs(CONFIG) do
+    DEFAULT_CONFIG[key] = value
+end
+
+local CONFIG_PRESETS = {
+    Legit = {
+        aim_enabled = true,
+        aim_head = true,
+        aim_walls = true,
+        aim_team = true,
+        aim_fov = 90,
+        aim_smooth = 6,
+        aim_fovcircle = true,
+        aim_always = false,
+        esp_enabled = true,
+        esp_names = true,
+        esp_dist = true,
+        esp_hp = false,
+        esp_tracer = false,
+        esp_head = false,
+        esp_maxdist = 700,
+        esp_grenade_path = true,
+        cam_enabled = false,
+        vis_cc = false,
+        vis_sky = 1,
+        vis_fov_enabled = false,
+    },
+    Rage = {
+        aim_enabled = true,
+        aim_head = true,
+        aim_walls = false,
+        aim_team = false,
+        aim_fov = 420,
+        aim_smooth = 1,
+        aim_fovcircle = true,
+        aim_always = true,
+        esp_enabled = true,
+        esp_names = true,
+        esp_dist = true,
+        esp_hp = true,
+        esp_tracer = true,
+        esp_head = true,
+        esp_maxdist = 2500,
+        esp_grenade_path = true,
+        cam_enabled = false,
+        vis_cc = true,
+        vis_tint_hue = 0,
+        vis_tint_strength = 30,
+        vis_sat = 20,
+        vis_bright = 5,
+        vis_contrast = 15,
+        vis_sky = 7,
+        vis_fov_enabled = true,
+        vis_fov = 110,
+    },
+    ["Кино"] = {
+        aim_enabled = true,
+        aim_head = true,
+        aim_walls = true,
+        aim_team = true,
+        aim_fov = 120,
+        aim_smooth = 4,
+        aim_fovcircle = false,
+        aim_always = false,
+        esp_enabled = true,
+        esp_names = true,
+        esp_dist = false,
+        esp_hp = false,
+        esp_tracer = false,
+        esp_head = false,
+        esp_maxdist = 1000,
+        esp_grenade_path = true,
+        cam_enabled = true,
+        cam_fov = 80,
+        cam_offset = 0.4,
+        vis_cc = true,
+        vis_tint_hue = 210,
+        vis_tint_strength = 25,
+        vis_sat = 15,
+        vis_bright = 0,
+        vis_contrast = 12,
+        vis_sky = 3,
+        vis_fov_enabled = false,
+        vis_fov = 90,
+    },
+}
+
+local aimBindKind = "mouse"
+local aimBindInputType = Enum.UserInputType.MouseButton2
+local aimBindKeyCode = nil
+
+local function refreshBindCache()
+    aimBindKind = "mouse"
+    aimBindInputType = Enum.UserInputType.MouseButton2
+    aimBindKeyCode = nil
+    local kind, name = tostring(CONFIG.aim_bind):match("^(%a+):(.+)$")
+    if kind == "key" then
+        local code = Enum.KeyCode[name]
+        if code then
+            aimBindKind = "key"
+            aimBindInputType = nil
+            aimBindKeyCode = code
+        end
+    elseif kind == "mouse" then
+        local inputType = Enum.UserInputType[name]
+        if inputType then
+            aimBindInputType = inputType
+        end
+    end
+end
+
+local function clampConfig()
+    CONFIG.aim_fov = math.clamp(math.floor((tonumber(CONFIG.aim_fov) or 160) + 0.5), 20, 1000)
+    CONFIG.aim_smooth = math.clamp(math.floor((tonumber(CONFIG.aim_smooth) or 3) + 0.5), 1, 20)
+    CONFIG.esp_maxdist = math.clamp(math.floor((tonumber(CONFIG.esp_maxdist) or 1200) + 0.5), 50, 5000)
+    CONFIG.cam_fov = math.clamp(math.floor((tonumber(CONFIG.cam_fov) or 75) + 0.5), 40, 120)
+    CONFIG.cam_offset = math.clamp(tonumber(CONFIG.cam_offset) or 0.35, -2, 3)
+    CONFIG.cam_offset = math.floor(CONFIG.cam_offset * 100 + 0.5) / 100
+    CONFIG.vis_tint_hue = math.clamp(math.floor((tonumber(CONFIG.vis_tint_hue) or 210) + 0.5), 0, 360)
+    CONFIG.vis_tint_strength = math.clamp(math.floor((tonumber(CONFIG.vis_tint_strength) or 0) + 0.5), 0, 100)
+    CONFIG.vis_sat = math.clamp(math.floor((tonumber(CONFIG.vis_sat) or 0) + 0.5), -100, 100)
+    CONFIG.vis_bright = math.clamp(math.floor((tonumber(CONFIG.vis_bright) or 0) + 0.5), -100, 100)
+    CONFIG.vis_contrast = math.clamp(math.floor((tonumber(CONFIG.vis_contrast) or 0) + 0.5), -100, 100)
+    CONFIG.vis_sky = math.clamp(math.floor((tonumber(CONFIG.vis_sky) or 1) + 0.5), 1, 7)
+    CONFIG.vis_fov = math.clamp(math.floor((tonumber(CONFIG.vis_fov) or 90) + 0.5), 40, 120)
+    CONFIG.util_crosshair_size = math.clamp(math.floor((tonumber(CONFIG.util_crosshair_size) or 9) + 0.5), 2, 30)
+    CONFIG.util_crosshair_gap = math.clamp(math.floor((tonumber(CONFIG.util_crosshair_gap) or 4) + 0.5), 0, 20)
+    local valid = false
+    if type(CONFIG.aim_bind) == "string" then
+        local kind, name = CONFIG.aim_bind:match("^(%a+):(.+)$")
+        if kind == "mouse" and Enum.UserInputType[name] ~= nil then
+            valid = true
+        elseif kind == "key" and Enum.KeyCode[name] ~= nil then
+            valid = true
+        end
+    end
+    if not valid then
+        CONFIG.aim_bind = "mouse:MouseButton2"
+    end
+    refreshBindCache()
+end
+
+local function copyConfigValues(source)
+    local out = {}
+    for key, default in pairs(DEFAULT_CONFIG) do
+        local value = source and source[key]
+        if type(value) == type(default) then
+            out[key] = value
+        else
+            out[key] = default
+        end
+    end
+    return out
+end
+
+local function applyConfigValues(values)
+    for key, default in pairs(DEFAULT_CONFIG) do
+        local value = values and values[key]
+        if type(value) == type(default) then
+            CONFIG[key] = value
+        else
+            CONFIG[key] = default
+        end
+    end
+end
+
+local configProfiles = {}
+local activeProfile = "default"
+
+local function ensureConfigProfiles()
+    if next(configProfiles) == nil then
+        configProfiles["default"] = copyConfigValues(nil)
+    end
+    if configProfiles[activeProfile] == nil then
+        if configProfiles["default"] ~= nil then
+            activeProfile = "default"
+        else
+            activeProfile = next(configProfiles)
+        end
+    end
+end
+
+local function normalizeProfileName(raw)
+    if type(raw) ~= "string" then
+        return nil
+    end
+    local name = string.match(raw, "^%s*(.-)%s*$")
+    if not name or name == "" or string.find(name, "%c") then
+        return nil
+    end
+    return name
+end
+
+local function readJsonFile(path)
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local okFile, exists = pcall(isfile, path)
+        if okFile and exists then
+            local ok, data = pcall(function()
+                return HttpService:JSONDecode(readfile(path))
+            end)
+            if ok and type(data) == "table" then
+                return data
+            end
+        end
+    end
+    return nil
+end
+
+local function writeJsonFile(path, data)
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        writefile(path, HttpService:JSONEncode(data))
+    end)
+end
+
+local function loadConfig()
+    local data = readJsonFile(CONFIG_FILE)
+    if data and type(data.profiles) == "table" then
+        for name, values in pairs(data.profiles) do
+            if type(name) == "string" and name ~= "" and type(values) == "table" then
+                configProfiles[name] = copyConfigValues(values)
+            end
+        end
+        if type(data.active) == "string" then
+            activeProfile = data.active
+        end
+    end
+    if next(configProfiles) == nil then
+        local legacy = readJsonFile(LEGACY_CONFIG_FILE)
+        if legacy then
+            configProfiles["default"] = copyConfigValues(legacy)
+        end
+    end
+    ensureConfigProfiles()
+    applyConfigValues(configProfiles[activeProfile])
+    clampConfig()
+end
+
+local function saveConfig()
+    ensureConfigProfiles()
+    configProfiles[activeProfile] = copyConfigValues(CONFIG)
+    local profilesOut = {}
+    for name, values in pairs(configProfiles) do
+        profilesOut[name] = values
+    end
+    writeJsonFile(CONFIG_FILE, {
+        version = 1,
+        active = activeProfile,
+        profiles = profilesOut,
+    })
+end
+
+loadConfig()
+saveConfig()
+
+local function isBindDown()
+    if aimBindKind == "key" then
+        return aimBindKeyCode ~= nil and UserInputService:IsKeyDown(aimBindKeyCode)
+    end
+    return aimBindInputType ~= nil and UserInputService:IsMouseButtonPressed(aimBindInputType)
+end
+
+local rbxActiveFn = nil
+if type(isrbxactive) == "function" then
+    rbxActiveFn = isrbxactive
+end
+
+local function isWindowActive()
+    if rbxActiveFn then
+        local ok, active = pcall(rbxActiveFn)
+        if ok then
+            return active == true
+        end
+    end
+    return UserInputService.WindowFocused == true
+end
+
+local AIM_ROOT_OFFSET = Vector3.new(0, 0.8, 0)
+local aimRigs = {}
+
+local function getAimRig(plr, char, now)
+    local rig = aimRigs[plr]
+    if rig and rig.char == char then
+        local fresh = (now - rig.scannedAt) <= 0.5
+        if rig.head == nil and (now - rig.scannedAt) > 0.1 then
+            fresh = false
+        end
+        if fresh
+            and (rig.head == nil or rig.head.Parent == char)
+            and (rig.torso == nil or rig.torso.Parent == char)
+            and (rig.root == nil or rig.root.Parent == char)
+            and (rig.hum == nil or rig.hum.Parent == char)
+            and (rig.hitbox == nil or rig.hitbox.Parent == char) then
+            return rig
+        end
+    end
+    if not rig then
+        rig = {}
+        aimRigs[plr] = rig
+    end
+    rig.char = char
+    rig.scannedAt = now
+    rig.head = getHeadPart(char)
+    rig.torso = getTorsoPart(char)
+    rig.root = getRootPart(char)
+    rig.hum = char:FindFirstChildOfClass("Humanoid")
+    rig.hitbox = char:FindFirstChild("Hitbox", true)
+    return rig
+end
+
+local function getAimPointFromRig(rig)
+    if CONFIG.aim_head and rig.head then
+        return rig.head, rig.head.Position
+    end
+    local torso = rig.torso
+    if torso then
+        return torso, torso.Position
+    end
+    local root = rig.root
+    if root then
+        return root, root.Position + AIM_ROOT_OFFSET
+    end
+    return nil, nil
+end
+
+local function getChestAnchor(char, now)
+    if not char or not char.Parent then
+        return nil, nil
+    end
+    local rig = getAimRig(LocalPlayer, char, now or os.clock())
+    local torso = rig.torso
+    local root = rig.root
+    local anchor = torso or root
+    if not anchor or not anchor:IsA("BasePart") then
+        return nil, nil
+    end
+    local look = (root and root:IsA("BasePart") and root.CFrame.LookVector) or anchor.CFrame.LookVector
+    local pos = anchor.Position
+    if anchor.Name == "HumanoidRootPart" or root == anchor and not torso then
+        pos = pos + Vector3.new(0, 0.8, 0)
+    end
+    return pos, look
+end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+local function getAimTargetName(plr)
+    local name = plr.DisplayName
+    if name == nil or name == "" then
+        name = plr.Name
+    end
+    return name
+end
+
+local function hasLineOfSight(origin, targetChar, point, cam, localChar)
+    if not CONFIG.aim_walls then
+        return true
+    end
+    local delta = point - origin
+    local total = delta.Magnitude
+    if total < 0.05 then
+        return true
+    end
+    local unit = delta / total
+    local startDist = 0
+    local extras = nil
+    local baseFilter = { cam }
+    if localChar then
+        baseFilter[2] = localChar
+    end
+
+    for _ = 1, 5 do
+        local startOrigin = origin + unit * startDist
+        local remaining = total - startDist
+        if remaining < 0.05 then
+            return true
+        end
+        if extras then
+            local filter = { cam }
+            local n = 1
+            if localChar then
+                n = 2
+                filter[2] = localChar
+            end
+            for i = 1, #extras do
+                n = n + 1
+                filter[n] = extras[i]
+            end
+            rayParams.FilterDescendantsInstances = filter
+        else
+            rayParams.FilterDescendantsInstances = baseFilter
+        end
+        local hit = Workspace:Raycast(startOrigin, unit * remaining, rayParams)
+        if hit == nil or hit.Instance == nil then
+            return true
+        end
+        if hit.Instance:IsDescendantOf(targetChar) then
+            return true
+        end
+        if hit.Instance.CanCollide ~= false then
+            return false
+        end
+        if not extras then
+            extras = {}
+        end
+        extras[#extras + 1] = hit.Instance
+        local advance = 0
+        if hit.Position ~= nil then
+            advance = (hit.Position - startOrigin):Dot(unit)
+        end
+        if advance < 0.05 then
+            advance = 0.05
+        end
+        startDist = startDist + advance + 0.05
+    end
+    return true
+end
+
+local function sortByScreenDist(a, b)
+    return a.screenDist < b.screenDist
+end
+
+local botList = {}
+local refreshBotCharacters = nil
+
+local function findAimTarget(cam, localChar, now)
+    if refreshBotCharacters then
+        refreshBotCharacters(now)
+    end
+    local vp = cam.ViewportSize
+    local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local fov = CONFIG.aim_fov
+    local camPos = cam.CFrame.Position
+    local candidates = {}
+
+    local function considerTarget(plr, char)
+        if not char or char == localChar or isPlayerDead(plr, char) then
+            return
+        end
+        if isCharPresentationHidden(char) then
+            return
+        end
+        if CONFIG.aim_team and isTeammate(plr) then
+            return
+        end
+        local rig = getAimRig(plr, char, now)
+        local hp = getHealth(plr, char, rig)
+        if hp <= 0 then
+            return
+        end
+        local _, point = getAimPointFromRig(rig)
+        if not point then
+            return
+        end
+        local sp = cam:WorldToViewportPoint(point)
+        if sp.Z <= 0.1 then
+            return
+        end
+        local dx, dy = sp.X - center.X, sp.Y - center.Y
+        local screenDist = math.sqrt(dx * dx + dy * dy)
+        if screenDist <= fov then
+            candidates[#candidates + 1] = {
+                char = char,
+                plr = plr,
+                point = point,
+                screenDist = screenDist,
+            }
+        end
+    end
+
+    local players = Players:GetPlayers()
+    for i = 1, #players do
+        local plr = players[i]
+        if plr ~= LocalPlayer then
+            considerTarget(plr, getPlayerCharacter(plr))
+        end
+    end
+    for i = 1, #botList do
+        local desc = botList[i]
+        considerTarget(desc, desc.Character)
+    end
+
+    local count = #candidates
+    if count == 0 then
+        return nil, nil, 0
+    end
+    if count > 1 then
+        table.sort(candidates, sortByScreenDist)
+    end
+
+    local origin = camPos
+    for i = 1, count do
+        local candidate = candidates[i]
+        if hasLineOfSight(origin, candidate.char, candidate.point, cam, localChar) then
+            return candidate.point, getAimTargetName(candidate.plr), count
+        end
+    end
+    return nil, nil, count
+end
+
+local ESP_PROPS = { "box", "hpBg", "hpFill", "name", "dist", "tracer", "headCircle" }
+local espStates = {}
+
+local function setCached(obj, cache, key, value)
+    if cache[key] ~= value then
+        cache[key] = value
+        obj[key] = value
+    end
+end
+
+local function buildEspState()
+    local st = {}
+    st.box = DrawingLib.new("Square")
+    st.box.Filled = false
+    st.box.Thickness = 1
+    st.box.Color = Color3.fromRGB(255, 255, 255)
+    st.box.Transparency = 1
+    st.box.Visible = false
+    st.box.ZIndex = 2
+
+    st.hpBg = DrawingLib.new("Square")
+    st.hpBg.Filled = true
+    st.hpBg.Color = Color3.fromRGB(0, 0, 0)
+    st.hpBg.Transparency = 0.75
+    st.hpBg.Visible = false
+    st.hpBg.ZIndex = 3
+
+    st.hpFill = DrawingLib.new("Square")
+    st.hpFill.Filled = true
+    st.hpFill.Color = Color3.fromRGB(0, 220, 80)
+    st.hpFill.Transparency = 1
+    st.hpFill.Visible = false
+    st.hpFill.ZIndex = 3
+
+    st.name = DrawingLib.new("Text")
+    st.name.Text = ""
+    st.name.Font = (DrawingLib.Fonts and DrawingLib.Fonts.UI) or 0
+    st.name.Size = 13
+    st.name.Position = Vector2.new(0, 0)
+    st.name.Center = true
+    st.name.Outline = true
+    st.name.OutlineColor = Color3.fromRGB(0, 0, 0)
+    st.name.Color = Color3.fromRGB(255, 255, 255)
+    st.name.Visible = false
+    st.name.ZIndex = 4
+
+    st.dist = DrawingLib.new("Text")
+    st.dist.Text = ""
+    st.dist.Font = (DrawingLib.Fonts and DrawingLib.Fonts.UI) or 0
+    st.dist.Size = 12
+    st.dist.Position = Vector2.new(0, 0)
+    st.dist.Center = true
+    st.dist.Outline = true
+    st.dist.OutlineColor = Color3.fromRGB(0, 0, 0)
+    st.dist.Color = Color3.fromRGB(235, 235, 235)
+    st.dist.Visible = false
+    st.dist.ZIndex = 4
+
+    st.tracer = DrawingLib.new("Line")
+    st.tracer.From = Vector2.new(0, 0)
+    st.tracer.To = Vector2.new(0, 0)
+    st.tracer.Thickness = 1
+    st.tracer.Color = Color3.fromRGB(255, 255, 255)
+    st.tracer.Transparency = 0.55
+    st.tracer.Visible = false
+    st.tracer.ZIndex = 1
+
+    st.headCircle = DrawingLib.new("Circle")
+    st.headCircle.Position = Vector2.new(0, 0)
+    st.headCircle.Radius = 4
+    st.headCircle.Thickness = 1
+    st.headCircle.Filled = false
+    st.headCircle.Color = Color3.fromRGB(255, 255, 255)
+    st.headCircle.Transparency = 0.9
+    st.headCircle.Visible = false
+    st.headCircle.ZIndex = 2
+
+    st.cache = {
+        box = {},
+        hpBg = {},
+        hpFill = {},
+        name = {},
+        dist = {},
+        tracer = {},
+        headCircle = {},
+    }
+    st.char = nil
+    st.parts = {}
+    st.partsAt = 0
+    st.shown = false
+    st.snapshot = nil
+    st.vel = nil
+    st.lastRoot = nil
+    st.lastRootT = nil
+    st.culledBadPos = nil
+    st.shownPos = nil
+    return st
+end
+
+local function hideEspState(st)
+    if not st or not st.shown then
+        return
+    end
+    st.shown = false
+    for _, key in ipairs(ESP_PROPS) do
+        local obj = st[key]
+        if obj then
+            obj.Visible = false
+        end
+    end
+end
+
+local function destroyEspState(st)
+    if not st then
+        return
+    end
+    for _, key in ipairs(ESP_PROPS) do
+        local obj = st[key]
+        if obj then
+            pcall(function() obj:Remove() end)
+        end
+    end
+end
+
+local function clearEspTracking(st)
+    st.snapshot = nil
+    st.char = nil
+    st.parts = {}
+    st.vel = nil
+    st.lastRoot = nil
+    st.lastRootT = nil
+    st.culledBadPos = nil
+    st.shownPos = nil
+end
+
+local botDescriptors = {}
+local botScanAt = -math.huge
+local BOT_SCAN_INTERVAL = 0.5
+
+local function botGetAttribute(self, name)
+    local model = self.model
+    if model then
+        return model:GetAttribute(name)
+    end
+    return nil
+end
+
+local function getBotTeam(model)
+    local team = model:GetAttribute("Team")
+    if team == nil then
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if hum then
+            team = hum:GetAttribute("Team")
+        end
+    end
+    return team
+end
+
+local function isBotCandidateModel(model)
+    if typeof(model) ~= "Instance" then
+        return false
+    end
+    if not model:IsDescendantOf(Workspace) then
+        return false
+    end
+    if Players:GetPlayerFromCharacter(model) ~= nil then
+        return false
+    end
+    if string.sub(model.Name, 1, 19) == "EndScreenCharacter_" then
+        return false
+    end
+    if getAttr(model, "Dead") == true then
+        return false
+    end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if hum then
+        local hp = hum.Health
+        if type(hp) == "number" and hp <= 0 then
+            return false
+        end
+        return true
+    end
+    local head = model:FindFirstChild("Head")
+    local root = model:FindFirstChild("HumanoidRootPart")
+    return (head ~= nil and head:IsA("BasePart")) or (root ~= nil and root:IsA("BasePart"))
+end
+
+refreshBotCharacters = function(now)
+    if now - botScanAt < BOT_SCAN_INTERVAL then
+        return
+    end
+    botScanAt = now
+
+    local owned = {}
+    local players = Players:GetPlayers()
+    for i = 1, #players do
+        local p = players[i]
+        local c = p.Character
+        if typeof(c) == "Instance" then
+            owned[c] = true
+        end
+        local alt = getPlayerCharacter(p)
+        if alt then
+            owned[alt] = true
+        end
+    end
+
+    local seen = {}
+    local list = {}
+    local function consider(model)
+        if seen[model] or owned[model] then
+            return
+        end
+        if not isBotCandidateModel(model) then
+            return
+        end
+        seen[model] = true
+        local desc = botDescriptors[model]
+        if not desc then
+            desc = {
+                model = model,
+                Character = model,
+                Name = model.Name,
+                DisplayName = model.Name,
+                Team = nil,
+                IsBot = true,
+            }
+            desc.GetAttribute = botGetAttribute
+            botDescriptors[model] = desc
+        end
+        desc.Character = model
+        desc.Name = model.Name
+        local dn = model:GetAttribute("DisplayName")
+        if dn == nil or dn == "" then
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            if hum and type(hum.DisplayName) == "string" and hum.DisplayName ~= "" then
+                dn = hum.DisplayName
+            else
+                dn = model.Name
+            end
+        end
+        desc.DisplayName = dn
+        desc.Team = getBotTeam(model)
+        list[#list + 1] = desc
+    end
+
+    local folder = Workspace:FindFirstChild("Characters")
+    if folder then
+        local children = folder:GetChildren()
+        for i = 1, #children do
+            local child = children[i]
+            if child:IsA("Model") then
+                consider(child)
+            elseif child:IsA("Folder") then
+                local subs = child:GetChildren()
+                for j = 1, #subs do
+                    local sub = subs[j]
+                    if sub:IsA("Model") then
+                        consider(sub)
+                    end
+                end
+            end
+        end
+    end
+    if type(Workspace.GetChildren) == "function" then
+        local wsChildren = Workspace:GetChildren()
+        for i = 1, #wsChildren do
+            local child = wsChildren[i]
+            if child ~= folder and child:IsA("Model") then
+                consider(child)
+            end
+        end
+    end
+
+    for model, desc in pairs(botDescriptors) do
+        if not seen[model] then
+            botDescriptors[model] = nil
+            local st = espStates[desc]
+            if st then
+                destroyEspState(st)
+                espStates[desc] = nil
+            end
+            aimRigs[desc] = nil
+        end
+    end
+    table.clear(botList)
+    for i = 1, #list do
+        botList[i] = list[i]
+    end
+end
+
+local function refreshPartSnap(sp, part)
+    local size = part.Size
+    local old = sp.size
+    if not sp.corners or not old or old.X ~= size.X or old.Y ~= size.Y or old.Z ~= size.Z then
+        sp.size = size
+        local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
+        sp.corners = {
+            Vector3.new(-hx, -hy, -hz),
+            Vector3.new(hx, -hy, -hz),
+            Vector3.new(-hx, hy, -hz),
+            Vector3.new(hx, hy, -hz),
+            Vector3.new(-hx, -hy, hz),
+            Vector3.new(hx, -hy, hz),
+            Vector3.new(-hx, hy, hz),
+            Vector3.new(hx, hy, hz),
+        }
+    end
+    sp.cf = part.CFrame
+    sp.hidden = part.Transparency >= 0.98
+end
+
+local function computeSnapshotBounds(snap, includeHidden, ox, oy, oz)
+    local minX, minY, minZ = math.huge, math.huge, math.huge
+    local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+    local any = false
+    for i = 1, #snap.parts do
+        local sp = snap.parts[i]
+        if includeHidden or not sp.hidden then
+            local cf = sp.cf
+            local corners = sp.corners
+            if corners then
+                for k = 1, 8 do
+                    local w = cf * corners[k]
+                    local x, y, z = w.X + ox, w.Y + oy, w.Z + oz
+                    if x < minX then minX = x end
+                    if y < minY then minY = y end
+                    if z < minZ then minZ = z end
+                    if x > maxX then maxX = x end
+                    if y > maxY then maxY = y end
+                    if z > maxZ then maxZ = z end
+                    any = true
+                end
+            end
+        end
+    end
+    return any, minX, minY, minZ, maxX, maxY, maxZ
+end
+
+local function updateEspPlayer(plr, st, cam, vp, now)
+    st.shownPos = nil
+    if plr == LocalPlayer then
+        hideEspState(st)
+        return false
+    end
+    if getAttr(plr, "Dead") == true or getAttr(plr, "IsSpectating") == true then
+        clearEspTracking(st)
+        hideEspState(st)
+        return false
+    end
+
+    local char = getPlayerCharacterAny(plr, st.char)
+    if char and getAttr(char, "Dead") == true then
+        clearEspTracking(st)
+        hideEspState(st)
+        return false
+    end
+
+    local hp, maxHp = nil, nil
+    local rig = nil
+    if char then
+        rig = getAimRig(plr, char, now)
+        hp, maxHp = getHealth(plr, char, rig)
+        if hp <= 0 then
+            clearEspTracking(st)
+            hideEspState(st)
+            return false
+        end
+    end
+
+    local charLive = false
+    local followHidden = false
+    local culled = isCharPresentationHidden(char)
+    local inWorkspace = char ~= nil and char:IsDescendantOf(Workspace)
+    local root = rig and rig.root or nil
+
+    if char and inWorkspace and not culled then
+        charLive = true
+        st.culledBadPos = nil
+    elseif char and inWorkspace then
+      
+        local rootPos = root and root.Position
+        if rootPos then
+            local bad = st.culledBadPos
+            local snap = st.snapshot
+            if bad and (rootPos - bad).Magnitude <= 64 then
+                followHidden = false
+            elseif snap and snap.char == char and snap.rootPos then
+                local elapsed = now - (snap.t or now)
+                local jump = (rootPos - snap.rootPos).Magnitude
+                if jump > 48 * math.max(elapsed, 0) + 8 then
+                    st.culledBadPos = rootPos
+                    followHidden = false
+                else
+                    followHidden = true
+                end
+            else
+                followHidden = true
+            end
+        end
+    end
+
+    if charLive or followHidden then
+        if st.char ~= char then
+            st.partsAt = 0
+            st.snapshot = nil
+            st.vel = nil
+            st.lastRoot = nil
+            st.lastRootT = nil
+            st.culledBadPos = nil
+        end
+        if st.char ~= char or (now - st.partsAt) > 0.5 then
+            st.char = char
+            st.partsAt = now
+            st.parts = scanEspParts(char)
+            st.snapshot = nil
+        end
+
+        local rootPos = root and root.Position or char:GetPivot().Position
+        if st.lastRoot and st.lastRootT then
+            local elapsed = now - st.lastRootT
+            if elapsed > 0.004 and elapsed < 0.5 then
+                local rawVel = (rootPos - st.lastRoot) / elapsed
+                if rawVel.Magnitude > 250 then
+                    rawVel = rawVel.Unit * 250
+                end
+                if st.vel then
+                    st.vel = st.vel:Lerp(rawVel, 0.5)
+                else
+                    st.vel = rawVel
+                end
+            end
+        end
+        st.lastRoot = rootPos
+        st.lastRootT = now
+
+        local snap = st.snapshot
+        if not snap or snap.char ~= char or #snap.parts ~= #st.parts then
+            snap = { char = char, parts = {} }
+            st.snapshot = snap
+        end
+        for i = 1, #st.parts do
+            local part = st.parts[i]
+            local sp = snap.parts[i]
+            if not sp then
+                sp = {}
+                snap.parts[i] = sp
+            end
+            refreshPartSnap(sp, part)
+        end
+        snap.t = now
+        snap.rootPos = rootPos
+        snap.hp = hp
+        snap.maxHp = maxHp
+        snap.vel = st.vel
+        local head = rig and rig.head or nil
+        snap.headPos = head and head.Position or nil
+        snap.headSizeY = head and head.Size.Y or nil
+    elseif char then
+      
+        local snap = st.snapshot
+        if not snap or snap.char ~= char then
+            local parts = scanEspParts(char)
+            if #parts > 0 then
+                snap = { char = char, parts = {}, t = now, hp = hp, maxHp = maxHp }
+                for i = 1, #parts do
+                    local sp = {}
+                    refreshPartSnap(sp, parts[i])
+                    snap.parts[i] = sp
+                end
+                snap.rootPos = root and root.Position or (char.Parent and char:GetPivot().Position) or nil
+                local head = rig and rig.head or nil
+                snap.headPos = head and head.Position or nil
+                snap.headSizeY = head and head.Size.Y or nil
+                st.snapshot = snap
+            end
+        else
+            snap.hp = hp
+            snap.maxHp = maxHp
+        end
+    end
+
+    local snap = st.snapshot
+    if not snap or #snap.parts == 0 then
+        hideEspState(st)
+        return false
+    end
+    if hp == nil then
+        hp = snap.hp or 100
+        maxHp = snap.maxHp or 100
+    end
+
+    local offsetX, offsetY, offsetZ = 0, 0, 0
+    if not charLive and not followHidden and snap.vel and snap.t then
+        local elapsed = math.clamp(now - snap.t, 0, 1.25)
+        local v = snap.vel * elapsed
+        offsetX, offsetY, offsetZ = v.X, v.Y, v.Z
+    end
+
+    local camPos = cam.CFrame.Position
+    local basePos = snap.rootPos
+    local refX = (basePos and basePos.X or camPos.X) + offsetX
+    local refY = (basePos and basePos.Y or camPos.Y) + offsetY
+    local refZ = (basePos and basePos.Z or camPos.Z) + offsetZ
+    local dxr, dyr, dzr = refX - camPos.X, refY - camPos.Y, refZ - camPos.Z
+    local dist = math.sqrt(dxr * dxr + dyr * dyr + dzr * dzr)
+    if dist > CONFIG.esp_maxdist then
+        hideEspState(st)
+        return false
+    end
+
+    local any, minPX, minPY, minPZ, maxPX, maxPY, maxPZ =
+        computeSnapshotBounds(snap, false, offsetX, offsetY, offsetZ)
+    if not any then
+        any, minPX, minPY, minPZ, maxPX, maxPY, maxPZ =
+            computeSnapshotBounds(snap, true, offsetX, offsetY, offsetZ)
+    end
+    if not any then
+        hideEspState(st)
+        return false
+    end
+
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local anyPt = false
+    for ix = 0, 1 do
+        local px = ix == 0 and minPX or maxPX
+        for iy = 0, 1 do
+            local py = iy == 0 and minPY or maxPY
+            for iz = 0, 1 do
+                local pz = iz == 0 and minPZ or maxPZ
+                local pt = cam:WorldToViewportPoint(Vector3.new(px, py, pz))
+                if pt.Z > 0.05 then
+                    anyPt = true
+                    if pt.X < minX then minX = pt.X end
+                    if pt.Y < minY then minY = pt.Y end
+                    if pt.X > maxX then maxX = pt.X end
+                    if pt.Y > maxY then maxY = pt.Y end
+                end
+            end
+        end
+    end
+
+    if not anyPt or minX > maxX or minY > maxY then
+        hideEspState(st)
+        return false
+    end
+
+    local screenW, screenH = vp.X, vp.Y
+    if maxX < 0 or minX > screenW or maxY < 0 or minY > screenH then
+        hideEspState(st)
+        return false
+    end
+    minX = math.clamp(minX, 0, screenW)
+    maxX = math.clamp(maxX, 0, screenW)
+    minY = math.clamp(minY, 0, screenH)
+    maxY = math.clamp(maxY, 0, screenH)
+
+    local boxW, boxH = maxX - minX, maxY - minY
+    if boxW < 2 then
+        local bx = (minX + maxX) * 0.5
+        minX, maxX = bx - 1, bx + 1
+        boxW = 2
+    end
+    if boxH < 4 then
+        local by = (minY + maxY) * 0.5
+        minY, maxY = by - 2, by + 2
+        boxH = 4
+    end
+    local cx = (minX + maxX) * 0.5
+    local cache = st.cache
+
+    st.shown = true
+    st.shownPos = Vector3.new(refX, refY, refZ)
+    st.box.Visible = true
+    setCached(st.box, cache.box, "Position", Vector2.new(minX, minY))
+    setCached(st.box, cache.box, "Size", Vector2.new(boxW, boxH))
+
+    if CONFIG.esp_hp then
+        local barX, barW = minX - 7, 4
+        local hpPct = math.clamp(hp / math.max(maxHp, 1), 0, 1)
+        st.hpBg.Visible = true
+        setCached(st.hpBg, cache.hpBg, "Position", Vector2.new(barX, minY))
+        setCached(st.hpBg, cache.hpBg, "Size", Vector2.new(barW, boxH))
+        local fillH = boxH * hpPct
+        if fillH > 0.5 then
+            st.hpFill.Visible = true
+            setCached(st.hpFill, cache.hpFill, "Position", Vector2.new(barX, minY + boxH - fillH))
+            setCached(st.hpFill, cache.hpFill, "Size", Vector2.new(barW, fillH))
+            setCached(st.hpFill, cache.hpFill, "Color", Color3.fromHSV(0.33 * hpPct, 0.8, 0.95))
+        else
+            st.hpFill.Visible = false
+        end
+    else
+        st.hpBg.Visible = false
+        st.hpFill.Visible = false
+    end
+
+    if CONFIG.esp_names then
+        local displayName = plr.DisplayName
+        if displayName == nil or displayName == "" then displayName = plr.Name end
+        st.name.Visible = true
+        setCached(st.name, cache.name, "Text", displayName)
+        setCached(st.name, cache.name, "Position", Vector2.new(cx, minY - 10))
+    else
+        st.name.Visible = false
+    end
+
+    if CONFIG.esp_dist then
+        st.dist.Visible = true
+        setCached(st.dist, cache.dist, "Text", tostring(math.floor(dist + 0.5)) .. "m")
+        setCached(st.dist, cache.dist, "Position", Vector2.new(cx, maxY + 10))
+    else
+        st.dist.Visible = false
+    end
+
+    if CONFIG.esp_tracer then
+        st.tracer.Visible = true
+        setCached(st.tracer, cache.tracer, "From", Vector2.new(screenW * 0.5, screenH))
+        setCached(st.tracer, cache.tracer, "To", Vector2.new(cx, maxY))
+    else
+        st.tracer.Visible = false
+    end
+
+    if CONFIG.esp_head then
+        if snap.headPos then
+            local headPos = snap.headPos + Vector3.new(offsetX, offsetY, offsetZ)
+            local headHalf = (snap.headSizeY or 1.2) * 0.5
+            local hc = cam:WorldToViewportPoint(headPos)
+            local hTop = cam:WorldToViewportPoint(headPos + Vector3.new(0, headHalf, 0))
+            local hBot = cam:WorldToViewportPoint(headPos - Vector3.new(0, headHalf, 0))
+            local radius = math.abs(hTop.Y - hBot.Y) * 0.5
+            if hc.Z > 0.05 and radius > 0.5 then
+                st.headCircle.Visible = true
+                setCached(st.headCircle, cache.headCircle, "Position", Vector2.new(hc.X, hc.Y))
+                setCached(st.headCircle, cache.headCircle, "Radius", math.clamp(radius, 2, 80))
+            else
+                st.headCircle.Visible = false
+            end
+        else
+            st.headCircle.Visible = false
+        end
+    else
+        st.headCircle.Visible = false
+    end
+    return true
+end
+
+local SOUND_MARK_TTL = 4.0
+local SOUND_MARK_MAX = 16
+local SOUND_POLL_INTERVAL = 0.1
+local SOUND_DEDUPE_DIST2 = 64
+local SOUND_DEDUPE_WINDOW = 0.6
+local SOUND_MARK_HALF_X = 1.0
+local SOUND_MARK_HALF_Y = 1.8
+local SOUND_MARK_HALF_Z = 1.0
+local SOUND_MARK_LIFT_Y = 1.6
+
+local soundMarks = {}
+local knownSoundParts = setmetatable({}, { __mode = "k" })
+local soundPollAccum = 0
+local soundInitialized = false
+
+local function pruneSoundMarks(now)
+    local write = 1
+    for i = 1, #soundMarks do
+        local m = soundMarks[i]
+        if now - m.t <= SOUND_MARK_TTL then
+            if write ~= i then
+                soundMarks[write] = m
+            end
+            write = write + 1
+        end
+    end
+    for i = write, #soundMarks do
+        soundMarks[i] = nil
+    end
+end
+
+local function addSoundMark(pos, now)
+    for i = 1, #soundMarks do
+        local m = soundMarks[i]
+        if now - m.t <= SOUND_DEDUPE_WINDOW then
+            local dx, dy, dz = m.pos.X - pos.X, m.pos.Y - pos.Y, m.pos.Z - pos.Z
+            if dx * dx + dy * dy + dz * dz <= SOUND_DEDUPE_DIST2 then
+                m.pos = pos
+                m.t = now
+                return
+            end
+        end
+    end
+    if #soundMarks >= SOUND_MARK_MAX then
+        table.remove(soundMarks, 1)
+    end
+    soundMarks[#soundMarks + 1] = { pos = pos, t = now }
+end
+
+local function pollSoundMarks(now)
+    local debris = Workspace:FindFirstChild("Debris")
+    local firstPoll = not soundInitialized
+    soundInitialized = true
+    if debris then
+        local children = debris:GetChildren()
+        for i = 1, #children do
+            local item = children[i]
+            if item.Name == "Sound" and item:IsA("BasePart") and not knownSoundParts[item] then
+                knownSoundParts[item] = true
+  
+                if not firstPoll then
+                    local pos = item.Position
+                    if typeof(pos) == "Vector3" then
+                        addSoundMark(pos, now)
+                    end
+                end
+            end
+        end
+    end
+    pruneSoundMarks(now)
+end
+
+local MARK_PROPS = { "box", "label", "dist", "tracer" }
+local markStates = {}
+
+local function buildMarkState()
+    local st = {}
+    st.box = DrawingLib.new("Square")
+    st.box.Filled = false
+    st.box.Thickness = 1
+    st.box.Color = Color3.fromRGB(255, 176, 64)
+    st.box.Transparency = 1
+    st.box.Visible = false
+    st.box.ZIndex = 2
+
+    st.label = DrawingLib.new("Text")
+    st.label.Text = ""
+    st.label.Font = (DrawingLib.Fonts and DrawingLib.Fonts.UI) or 0
+    st.label.Size = 12
+    st.label.Position = Vector2.new(0, 0)
+    st.label.Center = true
+    st.label.Outline = true
+    st.label.OutlineColor = Color3.fromRGB(0, 0, 0)
+    st.label.Color = Color3.fromRGB(255, 196, 90)
+    st.label.Visible = false
+    st.label.ZIndex = 4
+
+    st.dist = DrawingLib.new("Text")
+    st.dist.Text = ""
+    st.dist.Font = (DrawingLib.Fonts and DrawingLib.Fonts.UI) or 0
+    st.dist.Size = 11
+    st.dist.Position = Vector2.new(0, 0)
+    st.dist.Center = true
+    st.dist.Outline = true
+    st.dist.OutlineColor = Color3.fromRGB(0, 0, 0)
+    st.dist.Color = Color3.fromRGB(235, 235, 235)
+    st.dist.Visible = false
+    st.dist.ZIndex = 4
+
+    st.tracer = DrawingLib.new("Line")
+    st.tracer.From = Vector2.new(0, 0)
+    st.tracer.To = Vector2.new(0, 0)
+    st.tracer.Thickness = 1
+    st.tracer.Color = Color3.fromRGB(255, 176, 64)
+    st.tracer.Transparency = 0.65
+    st.tracer.Visible = false
+    st.tracer.ZIndex = 1
+
+    st.cache = { box = {}, label = {}, dist = {}, tracer = {} }
+    st.shown = false
+    return st
+end
+
+local function hideMarkState(st)
+    if not st or not st.shown then
+        return
+    end
+    st.shown = false
+    for _, key in ipairs(MARK_PROPS) do
+        local obj = st[key]
+        if obj then
+            obj.Visible = false
+        end
+    end
+end
+
+local function destroyMarkState(st)
+    if not st then
+        return
+    end
+    for _, key in ipairs(MARK_PROPS) do
+        local obj = st[key]
+        if obj then
+            pcall(function() obj:Remove() end)
+        end
+    end
+end
+
+local function updateSoundMarks(cam, vp, now, visibleRoots, visibleRootCount, localRootPos)
+    local drawn = 0
+    if #soundMarks == 0 then
+        for i = 1, #markStates do
+            hideMarkState(markStates[i])
+        end
+        return 0
+    end
+    local camPos = cam.CFrame.Position
+    local screenW, screenH = vp.X, vp.Y
+    for i = 1, #soundMarks do
+        local m = soundMarks[i]
+        local age = now - m.t
+        if age <= SOUND_MARK_TTL then
+            local pos = m.pos
+            local dx, dy, dz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
+            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            local skip = dist > CONFIG.esp_maxdist or dist < 3
+            if not skip and localRootPos then
+                local lx, ly, lz = pos.X - localRootPos.X, pos.Y - localRootPos.Y, pos.Z - localRootPos.Z
+                if lx * lx + ly * ly + lz * lz <= 16 then
+                    skip = true
+                end
+            end
+            if not skip then
+                for j = 1, visibleRootCount do
+                    local rp = visibleRoots[j]
+                    local rx, ry, rz = rp.X - pos.X, rp.Y - pos.Y, rp.Z - pos.Z
+                    if rx * rx + ry * ry + rz * rz <= 100 then
+                        skip = true
+                        break
+                    end
+                end
+            end
+            if not skip then
+                local cxw = pos.X
+                local cyw = pos.Y + SOUND_MARK_LIFT_Y
+                local czw = pos.Z
+                local minX, minY = math.huge, math.huge
+                local maxX, maxY = -math.huge, -math.huge
+                local anyPt = false
+                for ix = -1, 1, 2 do
+                    local px = cxw + ix * SOUND_MARK_HALF_X
+                    for iy = -1, 1, 2 do
+                        local py = cyw + iy * SOUND_MARK_HALF_Y
+                        for iz = -1, 1, 2 do
+                            local pz = czw + iz * SOUND_MARK_HALF_Z
+                            local pt = cam:WorldToViewportPoint(Vector3.new(px, py, pz))
+                            if pt.Z > 0.05 then
+                                anyPt = true
+                                if pt.X < minX then minX = pt.X end
+                                if pt.Y < minY then minY = pt.Y end
+                                if pt.X > maxX then maxX = pt.X end
+                                if pt.Y > maxY then maxY = pt.Y end
+                            end
+                        end
+                    end
+                end
+                if anyPt and minX <= maxX and minY <= maxY
+                    and not (maxX < 0 or minX > screenW or maxY < 0 or minY > screenH) then
+                    minX = math.clamp(minX, 0, screenW)
+                    maxX = math.clamp(maxX, 0, screenW)
+                    minY = math.clamp(minY, 0, screenH)
+                    maxY = math.clamp(maxY, 0, screenH)
+                    local boxW, boxH = maxX - minX, maxY - minY
+                    if boxW < 2 then
+                        local bx = (minX + maxX) * 0.5
+                        minX, maxX = bx - 1, bx + 1
+                        boxW = 2
+                    end
+                    if boxH < 4 then
+                        local by = (minY + maxY) * 0.5
+                        minY, maxY = by - 2, by + 2
+                        boxH = 4
+                    end
+                    local cx = (minX + maxX) * 0.5
+                    drawn = drawn + 1
+                    local st = markStates[drawn]
+                    if not st then
+                        local ok, created = pcall(buildMarkState)
+                        if ok and created then
+                            st = created
+                            markStates[drawn] = st
+                        end
+                    end
+                    if st then
+                        st.shown = true
+                        local cache = st.cache
+                        st.box.Visible = true
+                        setCached(st.box, cache.box, "Position", Vector2.new(minX, minY))
+                        setCached(st.box, cache.box, "Size", Vector2.new(boxW, boxH))
+                        st.label.Visible = true
+                        setCached(st.label, cache.label, "Text", string.format("Звук %.1fs", age))
+                        setCached(st.label, cache.label, "Position", Vector2.new(cx, minY - 10))
+                        st.dist.Visible = true
+                        setCached(st.dist, cache.dist, "Text", tostring(math.floor(dist + 0.5)) .. "m")
+                        setCached(st.dist, cache.dist, "Position", Vector2.new(cx, maxY + 10))
+                        st.tracer.Visible = true
+                        setCached(st.tracer, cache.tracer, "From", Vector2.new(screenW * 0.5, screenH))
+                        setCached(st.tracer, cache.tracer, "To", Vector2.new(cx, maxY))
+                    end
+                end
+            end
+        end
+    end
+    for i = drawn + 1, #markStates do
+        hideMarkState(markStates[i])
+    end
+    return drawn
+end
+
+local GRENADE_GRAVITY = -23.83333396911621
+local GRENADE_RESTITUTION = 0.4
+local GRENADE_MAX_BOUNCES = 6
+local GRENADE_MAX_TIME = 3.2
+local GRENADE_SIM_DT = 0.05
+local GRENADE_POINT_INTERVAL = 0.11
+local GRENADE_MAX_SEGMENTS = 30
+local GRENADE_SCAN_INTERVAL = 0.05
+local GRENADE_PREDICT_INTERVAL = 0.08
+local GRENADE_SAMPLE_KEEP = 0.3
+local GRENADE_MIN_SAMPLE_DT = 0.04
+local GRENADE_LIFETIME = 12
+
+local grenades = {}
+local grenadeByModel = setmetatable({}, { __mode = "k" })
+local grenadeScanAccum = 0
+local grenadeRayParams = RaycastParams.new()
+grenadeRayParams.FilterType = Enum.RaycastFilterType.Exclude
+grenadeRayParams.IgnoreWater = true
+grenadeRayParams.RespectCanCollide = true
+
+local function grenadeColor(name)
+    local lower = string.lower(name or "")
+    if string.find(lower, "molotov", 1, true) then
+        return Color3.fromRGB(255, 150, 48)
+    elseif string.find(lower, "flash", 1, true) then
+        return Color3.fromRGB(255, 232, 96)
+    elseif string.find(lower, "decoy", 1, true) then
+        return Color3.fromRGB(190, 128, 255)
+    elseif string.find(lower, "he", 1, true) then
+        return Color3.fromRGB(255, 96, 64)
+    end
+    return Color3.fromRGB(96, 220, 255)
+end
+
+local function getGrenadePart(model)
+    if model:IsA("BasePart") then
+        return model
+    end
+    local primary = model.PrimaryPart
+    if primary and primary:IsA("BasePart") then
+        return primary
+    end
+    local ok, descendants = pcall(function() return model:GetDescendants() end)
+    if ok then
+        for i = 1, #descendants do
+            local item = descendants[i]
+            if item:IsA("BasePart") then
+                return item
+            end
+        end
+    end
+    return nil
+end
+
+local function updateGrenadeVelocity(st, pos, now)
+    local samples = st.samples
+    samples[#samples + 1] = { pos = pos, t = now }
+    local cutoff = now - GRENADE_SAMPLE_KEEP
+    local write = 1
+    for i = 1, #samples do
+        if samples[i].t >= cutoff then
+            if write ~= i then
+                samples[write] = samples[i]
+            end
+            write = write + 1
+        end
+    end
+    for i = write, #samples do
+        samples[i] = nil
+    end
+    local count = #samples
+    if count < 2 then
+        return
+    end
+    local newest = samples[count]
+    local oldest = samples[1]
+    for i = 1, count - 1 do
+        if newest.t - samples[i].t >= 0.08 then
+            oldest = samples[i]
+            break
+        end
+    end
+    local span = newest.t - oldest.t
+    if span < GRENADE_MIN_SAMPLE_DT then
+        return
+    end
+    local vx = (newest.pos.X - oldest.pos.X) / span
+    local vy = (newest.pos.Y - oldest.pos.Y) / span + 0.5 * GRENADE_GRAVITY * span
+    local vz = (newest.pos.Z - oldest.pos.Z) / span
+    local v = Vector3.new(vx, vy, vz)
+    if v.Magnitude > 75 then
+        v = v.Unit * 75
+    end
+    if st.vel then
+        if (v - st.vel).Magnitude > 16 then
+            st.vel = v
+        else
+            st.vel = st.vel:Lerp(v, 0.55)
+        end
+    else
+        st.vel = v
+    end
+    st.haveVel = true
+    st.velAt = newest.t
+end
+
+local function simulateGrenadePath(st, now)
+    local startPos = st.pos
+    local points = { startPos }
+    st.totalTime = 0
+    local vel = st.vel
+    if not st.haveVel or not vel or not startPos then
+        st.path = points
+        return
+    end
+    local filter = {}
+    filter[1] = st.model
+    local debris = Workspace:FindFirstChild("Debris")
+    if debris then
+        filter[#filter + 1] = debris
+    end
+    local localChar = getPlayerCharacter(LocalPlayer)
+    if localChar then
+        filter[#filter + 1] = localChar
+    end
+    grenadeRayParams.FilterDescendantsInstances = filter
+
+    local p = startPos
+    local v = vel
+    local t = 0
+    local bounces = 0
+    local nextPointAt = GRENADE_POINT_INTERVAL
+    local maxSteps = math.floor(GRENADE_MAX_TIME / GRENADE_SIM_DT + 0.5)
+    local step = GRENADE_SIM_DT
+    for _ = 1, maxSteps do
+        local nvy = v.Y + GRENADE_GRAVITY * step
+        local np = Vector3.new(p.X + v.X * step, p.Y + nvy * step, p.Z + v.Z * step)
+        local nv = Vector3.new(v.X, nvy, v.Z)
+        local dir = np - p
+        local hit = dir.Magnitude > 1e-4 and Workspace:Raycast(p, dir, grenadeRayParams) or nil
+        t = t + step
+        if hit and hit.Position then
+            local normal = hit.Normal or Vector3.new(0, 1, 0)
+            local hp = hit.Position
+            if (hp - points[#points]).Magnitude > 0.12 then
+                if #points < GRENADE_MAX_SEGMENTS + 1 then
+                    points[#points + 1] = hp
+                else
+                    points[#points] = hp
+                end
+            end
+            local dot = nv:Dot(normal)
+            local bounce = (nv - normal * (dot * 2)) * GRENADE_RESTITUTION
+            bounces = bounces + 1
+            p = hp + normal * 0.05
+            if bounce.Magnitude < 2 or bounces > GRENADE_MAX_BOUNCES then
+                break
+            end
+            v = bounce
+            nextPointAt = t + GRENADE_POINT_INTERVAL
+        else
+            p = np
+            v = nv
+            if t >= nextPointAt then
+                if #points < GRENADE_MAX_SEGMENTS + 1 then
+                    points[#points + 1] = p
+                else
+                    points[#points] = p
+                end
+                nextPointAt = t + GRENADE_POINT_INTERVAL
+            end
+            if p.Y < -500 then
+                break
+            end
+        end
+    end
+    if (p - points[#points]).Magnitude > 0.12 then
+        if #points < GRENADE_MAX_SEGMENTS + 1 then
+            points[#points + 1] = p
+        else
+            points[#points] = p
+        end
+    end
+    st.path = points
+    st.totalTime = t
+end
+
+local function hideGrenadeDrawing(st)
+    local draw = st.draw
+    if not draw or not draw.shown then
+        return
+    end
+    draw.shown = false
+    for i = 1, #draw.lines do
+        draw.lines[i].Visible = false
+    end
+    draw.marker.Visible = false
+    draw.label.Visible = false
+end
+
+local function destroyGrenadeDrawing(st)
+    local draw = st.draw
+    if not draw then
+        return
+    end
+    for i = 1, #draw.lines do
+        pcall(function() draw.lines[i]:Remove() end)
+    end
+    pcall(function() draw.marker:Remove() end)
+    pcall(function() draw.label:Remove() end)
+    st.draw = nil
+end
+
+local function ensureGrenadeDrawing(st)
+    if st.draw then
+        return st.draw
+    end
+    local lines = {}
+    for i = 1, GRENADE_MAX_SEGMENTS do
+        local line = DrawingLib.new("Line")
+        line.From = Vector2.new(0, 0)
+        line.To = Vector2.new(0, 0)
+        line.Thickness = 2
+        line.Color = st.color
+        line.Transparency = 0.2
+        line.Visible = false
+        line.ZIndex = 1
+        lines[i] = line
+    end
+    local marker = DrawingLib.new("Circle")
+    marker.Position = Vector2.new(0, 0)
+    marker.Radius = 6
+    marker.Thickness = 2
+    marker.Filled = false
+    marker.Color = st.color
+    marker.Transparency = 0.15
+    marker.Visible = false
+    marker.ZIndex = 3
+
+    local label = DrawingLib.new("Text")
+    label.Text = ""
+    label.Font = (DrawingLib.Fonts and DrawingLib.Fonts.UI) or 0
+    label.Size = 12
+    label.Position = Vector2.new(0, 0)
+    label.Center = true
+    label.Outline = true
+    label.OutlineColor = Color3.fromRGB(0, 0, 0)
+    label.Color = st.color
+    label.Visible = false
+    label.ZIndex = 4
+
+    local draw = { lines = lines, marker = marker, label = label, shown = false }
+    st.draw = draw
+    return draw
+end
+
+local function updateGrenadeDrawing(st, cam, vp)
+    local path = st.path
+    if not path or #path < 2 then
+        hideGrenadeDrawing(st)
+        return
+    end
+    local draw = st.draw
+    if not draw then
+        local ok, created = pcall(ensureGrenadeDrawing, st)
+        if not ok or not created then
+            return
+        end
+        draw = created
+    end
+    draw.shown = true
+    local proj = st.proj
+    if not proj then
+        proj = {}
+        st.proj = proj
+    end
+    local n = #path
+    if n > GRENADE_MAX_SEGMENTS + 1 then
+        n = GRENADE_MAX_SEGMENTS + 1
+    end
+    for i = 1, n do
+        local pt = cam:WorldToViewportPoint(path[i])
+        local slot = proj[i]
+        if not slot then
+            slot = { 0, 0, 0 }
+            proj[i] = slot
+        end
+        slot[1] = pt.X
+        slot[2] = pt.Y
+        slot[3] = pt.Z
+    end
+    local lines = draw.lines
+    for i = 1, GRENADE_MAX_SEGMENTS do
+        local line = lines[i]
+        local a = proj[i]
+        local b = (i < n) and proj[i + 1] or nil
+        if a and b and a[3] > 0.05 and b[3] > 0.05 then
+            line.Visible = true
+            line.From = Vector2.new(a[1], a[2])
+            line.To = Vector2.new(b[1], b[2])
+        elseif line.Visible then
+            line.Visible = false
+        end
+    end
+    local ep = proj[n]
+    local sx, sy = vp.X, vp.Y
+    if ep and ep[3] > 0.05 and ep[1] > -80 and ep[1] < sx + 80 and ep[2] > -80 and ep[2] < sy + 80 then
+        draw.marker.Visible = true
+        draw.marker.Position = Vector2.new(ep[1], ep[2])
+        draw.label.Visible = true
+        draw.label.Text = string.format("%s · %.1fs", st.name or "Граната", st.totalTime or 0)
+        draw.label.Position = Vector2.new(ep[1], ep[2] - 14)
+    else
+        draw.marker.Visible = false
+        draw.label.Visible = false
+    end
+end
+
+local function removeGrenadeAt(index)
+    local st = grenades[index]
+    if not st then
+        return
+    end
+    grenadeByModel[st.model] = nil
+    destroyGrenadeDrawing(st)
+    local last = #grenades
+    if index ~= last then
+        grenades[index] = grenades[last]
+    end
+    grenades[last] = nil
+end
+
+local function clearGrenades()
+    for i = #grenades, 1, -1 do
+        removeGrenadeAt(i)
+    end
+    grenadeScanAccum = 0
+end
+
+local function refreshGrenades(now, dt)
+    for i = #grenades, 1, -1 do
+        local st = grenades[i]
+        local model = st.model
+        local finished = model.Parent == nil or (now - st.created > GRENADE_LIFETIME)
+        if not finished then
+            local okAttr, done = pcall(function() return model:GetAttribute("SimulationFinished") end)
+            if okAttr and done == true then
+                finished = true
+            end
+        end
+        if finished then
+            removeGrenadeAt(i)
+        else
+            local part = st.part
+            if not part or part.Parent == nil then
+                part = getGrenadePart(model)
+                st.part = part
+            end
+            if part then
+                local pos = part.Position
+                if typeof(pos) == "Vector3" then
+                    st.pos = pos
+                    updateGrenadeVelocity(st, pos, now)
+                end
+            end
+        end
+    end
+
+    grenadeScanAccum = grenadeScanAccum + dt
+    if grenadeScanAccum < GRENADE_SCAN_INTERVAL then
+        return
+    end
+    grenadeScanAccum = 0
+    local debris = Workspace:FindFirstChild("Debris")
+    if not debris then
+        return
+    end
+    local children = debris:GetChildren()
+    for i = 1, #children do
+        local item = children[i]
+        if not grenadeByModel[item] then
+            local okAttr, grenadeName = pcall(function() return item:GetAttribute("GrenadeName") end)
+            if okAttr and type(grenadeName) == "string" and grenadeName ~= ""
+                and (item:IsA("Model") or item:IsA("BasePart")) then
+                local part = getGrenadePart(item)
+                if part then
+                    local st = {
+                        model = item,
+                        part = part,
+                        name = grenadeName,
+                        color = grenadeColor(grenadeName),
+                        samples = {},
+                        created = now,
+                        haveVel = false,
+                        path = nil,
+                        totalTime = 0,
+                        predictAt = -1,
+                    }
+                    grenades[#grenades + 1] = st
+                    grenadeByModel[item] = st
+                    local pos = part.Position
+                    if typeof(pos) == "Vector3" then
+                        st.pos = pos
+                        updateGrenadeVelocity(st, pos, now)
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function updateGrenadePaths(cam, vp, now, dt)
+    refreshGrenades(now, dt)
+    for i = 1, #grenades do
+        local st = grenades[i]
+        if not st.path or now - st.predictAt >= GRENADE_PREDICT_INTERVAL then
+            st.predictAt = now
+            simulateGrenadePath(st, now)
+        end
+        updateGrenadeDrawing(st, cam, vp)
+    end
+end
+
+local SKY_PRESETS = {
+    { name = "Выкл" },
+    {
+        name = "Ночь",
+        clock = 0,
+        brightness = 0.9,
+        ambient = Color3.fromRGB(20, 24, 44),
+        outdoor = Color3.fromRGB(30, 36, 70),
+        fog = Color3.fromRGB(12, 16, 34),
+        fogStart = 0,
+        fogEnd = 800,
+        stars = 3000,
+        celestial = true,
+        sun = 0,
+        moon = 12,
+        atmos = {
+            density = 0.35,
+            offset = 0,
+            color = Color3.fromRGB(26, 34, 72),
+            decay = Color3.fromRGB(18, 22, 44),
+            glare = 0,
+            haze = 0,
+        },
+    },
+    {
+        name = "Закат",
+        clock = 17.9,
+        brightness = 2.4,
+        ambient = Color3.fromRGB(90, 55, 45),
+        outdoor = Color3.fromRGB(140, 80, 55),
+        fog = Color3.fromRGB(180, 100, 60),
+        fogStart = 0,
+        fogEnd = 1200,
+        stars = 0,
+        celestial = true,
+        sun = 14,
+        moon = 0,
+        atmos = {
+            density = 0.3,
+            offset = 0,
+            color = Color3.fromRGB(200, 110, 70),
+            decay = Color3.fromRGB(120, 60, 40),
+            glare = 0.3,
+            haze = 1.5,
+        },
+    },
+    {
+        name = "Неон",
+        clock = 0,
+        brightness = 1.2,
+        ambient = Color3.fromRGB(40, 10, 70),
+        outdoor = Color3.fromRGB(70, 20, 110),
+        fog = Color3.fromRGB(40, 0, 80),
+        fogStart = 0,
+        fogEnd = 500,
+        stars = 800,
+        celestial = false,
+        sun = 0,
+        moon = 10,
+        atmos = {
+            density = 0.4,
+            offset = 0,
+            color = Color3.fromRGB(120, 30, 180),
+            decay = Color3.fromRGB(60, 10, 100),
+            glare = 0.5,
+            haze = 0,
+        },
+    },
+    {
+        name = "Космос",
+        clock = 0,
+        brightness = 0.15,
+        ambient = Color3.fromRGB(5, 5, 12),
+        outdoor = Color3.fromRGB(10, 10, 20),
+        fog = Color3.fromRGB(0, 0, 0),
+        fogStart = 0,
+        fogEnd = 10000,
+        stars = 6000,
+        celestial = true,
+        sun = 0,
+        moon = 14,
+        atmos = {
+            density = 0.05,
+            offset = 0,
+            color = Color3.fromRGB(10, 10, 25),
+            decay = Color3.fromRGB(5, 5, 10),
+            glare = 0,
+            haze = 0,
+        },
+    },
+    {
+        name = "Матрица",
+        clock = 0,
+        brightness = 0.8,
+        ambient = Color3.fromRGB(0, 40, 10),
+        outdoor = Color3.fromRGB(0, 70, 20),
+        fog = Color3.fromRGB(0, 25, 8),
+        fogStart = 0,
+        fogEnd = 600,
+        stars = 0,
+        celestial = false,
+        sun = 0,
+        moon = 0,
+        atmos = {
+            density = 0.35,
+            offset = 0,
+            color = Color3.fromRGB(0, 90, 30),
+            decay = Color3.fromRGB(0, 40, 12),
+            glare = 0.2,
+            haze = 0,
+        },
+    },
+    {
+        name = "Инферно",
+        clock = 0,
+        brightness = 1.1,
+        ambient = Color3.fromRGB(60, 10, 5),
+        outdoor = Color3.fromRGB(100, 20, 10),
+        fog = Color3.fromRGB(70, 10, 5),
+        fogStart = 0,
+        fogEnd = 450,
+        stars = 0,
+        celestial = false,
+        sun = 0,
+        moon = 0,
+        atmos = {
+            density = 0.45,
+            offset = 0,
+            color = Color3.fromRGB(140, 30, 10),
+            decay = Color3.fromRGB(80, 15, 5),
+            glare = 0.3,
+            haze = 1,
+        },
+    },
+}
+
+local SKY_PRESET_NAMES = {}
+for i = 1, #SKY_PRESETS do
+    SKY_PRESET_NAMES[i] = SKY_PRESETS[i].name
+end
+
+local lightingOriginal = nil
+local skyObject = nil
+local skyOriginal = nil
+local skyCreated = false
+local atmosphereObject = nil
+local atmosphereOriginal = nil
+local atmosphereCreated = false
+local colorCorrection = nil
+
+local function captureLightingOriginal()
+    if lightingOriginal then
+        return
+    end
+    lightingOriginal = {
+        clock = Lighting.ClockTime,
+        brightness = Lighting.Brightness,
+        ambient = Lighting.Ambient,
+        outdoor = Lighting.OutdoorAmbient,
+        fogColor = Lighting.FogColor,
+        fogStart = Lighting.FogStart,
+        fogEnd = Lighting.FogEnd,
+    }
+    skyObject = Lighting:FindFirstChildOfClass("Sky")
+    if skyObject then
+        skyOriginal = {
+            stars = skyObject.StarCount,
+            celestial = skyObject.CelestialBodiesShown,
+            sun = skyObject.SunAngularSize,
+            moon = skyObject.MoonAngularSize,
+        }
+    end
+    atmosphereObject = Lighting:FindFirstChildOfClass("Atmosphere")
+    if atmosphereObject then
+        atmosphereOriginal = {
+            density = atmosphereObject.Density,
+            offset = atmosphereObject.Offset,
+            color = atmosphereObject.Color,
+            decay = atmosphereObject.Decay,
+            glare = atmosphereObject.Glare,
+            haze = atmosphereObject.Haze,
+        }
+    end
+end
+
+local function ensureSky()
+    if not skyObject or not skyObject.Parent then
+        skyObject = Instance.new("Sky")
+        skyObject.Name = "FLauncherRB_Sky"
+        skyObject.Parent = Lighting
+        skyCreated = true
+    end
+    return skyObject
+end
+
+local function ensureAtmosphere()
+    if not atmosphereObject or not atmosphereObject.Parent then
+        atmosphereObject = Instance.new("Atmosphere")
+        atmosphereObject.Name = "FLauncherRB_Atmosphere"
+        atmosphereObject.Parent = Lighting
+        atmosphereCreated = true
+    end
+    return atmosphereObject
+end
+
+local function restoreSkyEnvironment()
+    if not lightingOriginal then
+        return
+    end
+    Lighting.ClockTime = lightingOriginal.clock
+    Lighting.Brightness = lightingOriginal.brightness
+    Lighting.Ambient = lightingOriginal.ambient
+    Lighting.OutdoorAmbient = lightingOriginal.outdoor
+    Lighting.FogColor = lightingOriginal.fogColor
+    Lighting.FogStart = lightingOriginal.fogStart
+    Lighting.FogEnd = lightingOriginal.fogEnd
+    if skyObject then
+        if skyOriginal then
+            skyObject.StarCount = skyOriginal.stars
+            skyObject.CelestialBodiesShown = skyOriginal.celestial
+            skyObject.SunAngularSize = skyOriginal.sun
+            skyObject.MoonAngularSize = skyOriginal.moon
+        end
+        if skyCreated then
+            skyObject:Destroy()
+            skyObject = nil
+            skyOriginal = nil
+            skyCreated = false
+        end
+    end
+    if atmosphereObject then
+        if atmosphereOriginal then
+            atmosphereObject.Density = atmosphereOriginal.density
+            atmosphereObject.Offset = atmosphereOriginal.offset
+            atmosphereObject.Color = atmosphereOriginal.color
+            atmosphereObject.Decay = atmosphereOriginal.decay
+            atmosphereObject.Glare = atmosphereOriginal.glare
+            atmosphereObject.Haze = atmosphereOriginal.haze
+        end
+        if atmosphereCreated then
+            atmosphereObject:Destroy()
+            atmosphereObject = nil
+            atmosphereOriginal = nil
+            atmosphereCreated = false
+        end
+    end
+end
+
+local function applySkyPreset(index)
+    captureLightingOriginal()
+    local preset = SKY_PRESETS[index]
+    if not preset or index == 1 then
+        restoreSkyEnvironment()
+        if CONFIG.util_nofog then
+            Lighting.FogStart = 0
+            Lighting.FogEnd = 100000
+            if atmosphereObject and atmosphereObject.Parent then
+                atmosphereObject.Density = 0
+            end
+        end
+        return
+    end
+    Lighting.ClockTime = preset.clock
+    Lighting.Brightness = preset.brightness
+    Lighting.Ambient = preset.ambient
+    Lighting.OutdoorAmbient = preset.outdoor
+    Lighting.FogColor = preset.fog
+    Lighting.FogStart = preset.fogStart
+    Lighting.FogEnd = preset.fogEnd
+
+    local sky = ensureSky()
+    sky.StarCount = preset.stars or 0
+    sky.CelestialBodiesShown = preset.celestial ~= false
+    if preset.sun ~= nil then
+        sky.SunAngularSize = preset.sun
+    end
+    if preset.moon ~= nil then
+        sky.MoonAngularSize = preset.moon
+    end
+
+    local atmos = ensureAtmosphere()
+    local a = preset.atmos
+    atmos.Density = a.density
+    atmos.Offset = a.offset
+    atmos.Color = a.color
+    atmos.Decay = a.decay
+    atmos.Glare = a.glare
+    atmos.Haze = a.haze
+    if CONFIG.util_nofog then
+        Lighting.FogStart = 0
+        Lighting.FogEnd = 100000
+        atmos.Density = 0
+    end
+end
+
+local function applyColorCorrection()
+    if not colorCorrection or not colorCorrection.Parent then
+        local existing = Lighting:FindFirstChild("FLauncherRB_CC")
+        if existing and existing:IsA("ColorCorrectionEffect") then
+            colorCorrection = existing
+        else
+            colorCorrection = Instance.new("ColorCorrectionEffect")
+            colorCorrection.Name = "FLauncherRB_CC"
+            colorCorrection.Parent = Lighting
+        end
+    end
+    colorCorrection.Enabled = CONFIG.vis_cc == true
+    if not CONFIG.vis_cc then
+        return
+    end
+    local hue = (CONFIG.vis_tint_hue % 360) / 360
+    local strength = math.clamp(CONFIG.vis_tint_strength / 100, 0, 1)
+    local tint = Color3.fromHSV(hue, 1, 1)
+    colorCorrection.TintColor = Color3.new(
+        1 + (tint.R - 1) * strength,
+        1 + (tint.G - 1) * strength,
+        1 + (tint.B - 1) * strength
+    )
+    colorCorrection.Saturation = CONFIG.vis_sat / 100
+    colorCorrection.Brightness = CONFIG.vis_bright / 100
+    colorCorrection.Contrast = CONFIG.vis_contrast / 100
+end
+
+local function applyVisuals()
+    applyColorCorrection()
+    local index = math.clamp(math.floor((tonumber(CONFIG.vis_sky) or 1) + 0.5), 1, #SKY_PRESETS)
+    applySkyPreset(index)
+end
+
+local function destroyVisuals()
+    if colorCorrection then
+        pcall(function()
+            colorCorrection:Destroy()
+        end)
+        colorCorrection = nil
+    end
+    restoreSkyEnvironment()
+end
+
+applyVisuals()
+
+local activeSlider = nil
+local captureKeybind = false
+local refreshBind = function() end
+local draggingWindow = nil
+
+local function resolveGuiParent()
+    if type(gethui) == "function" then
+        local ok, container = pcall(gethui)
+        if ok and typeof(container) == "Instance" then
+            return container
+        end
+    end
+    local okCore, coreGui = pcall(function() return game:GetService("CoreGui") end)
+    if okCore and typeof(coreGui) == "Instance" then
+        return coreGui
+    end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "FLauncherRB"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+local guiParent = resolveGuiParent()
+local parentOk = pcall(function() gui.Parent = guiParent end)
+if not parentOk then
+    gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local MENU_W, MENU_H = 330, 440
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(MENU_W, MENU_H)
+main.Position = UDim2.new(0.5, -MENU_W / 2, 0.5, -MENU_H / 2)
+main.BackgroundColor3 = COLOR_BG
+main.BorderSizePixel = 0
+main.Parent = gui
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 14)
+mainCorner.Parent = main
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = COLOR_LINE
+mainStroke.Thickness = 1
+mainStroke.Transparency = 0.2
+mainStroke.Parent = main
+
+local function addCorner(obj, radius)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, radius)
+    corner.Parent = obj
+end
+
+local function addStroke(obj, color, thickness, transparency)
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = color
+    stroke.Thickness = thickness or 1
+    stroke.Transparency = transparency or 0
+    stroke.Parent = obj
+    return stroke
+end
+
+local function makeLabel(parent, text, x, y, w, h, textSize, color, font, align)
+    local label = Instance.new("TextLabel")
+    label.BackgroundTransparency = 1
+    label.Position = UDim2.fromOffset(x, y)
+    label.Size = UDim2.fromOffset(w, h)
+    label.Font = font or FONT
+    label.Text = text
+    label.TextSize = textSize
+    label.TextColor3 = color or COLOR_TEXT
+    label.TextXAlignment = align or Enum.TextXAlignment.Left
+    label.TextYAlignment = Enum.TextYAlignment.Center
+    label.Parent = parent
+    return label
+end
+
+local header = Instance.new("TextButton")
+header.BackgroundTransparency = 1
+header.Text = ""
+header.AutoButtonColor = false
+header.Position = UDim2.fromOffset(0, 0)
+header.Size = UDim2.fromOffset(MENU_W, 46)
+header.Parent = main
+
+local logo = Instance.new("Frame")
+logo.Size = UDim2.fromOffset(28, 28)
+logo.Position = UDim2.fromOffset(14, 9)
+logo.BackgroundColor3 = COLOR_ACCENT
+logo.BorderSizePixel = 0
+logo.Parent = header
+addCorner(logo, 8)
+makeLabel(logo, "F", 0, 0, 28, 28, 15, COLOR_TEXT, FONT_BOLD, Enum.TextXAlignment.Center)
+
+makeLabel(header, "F LAUNCHER · RB", 50, 7, 210, 18, 14, COLOR_TEXT, FONT_BOLD)
+makeLabel(header, "RightShift — меню · aimbot · esp · bodycam", 50, 24, 240, 14, 10, COLOR_DIM, FONT)
+
+local hideBtn = Instance.new("TextButton")
+hideBtn.BackgroundTransparency = 1
+hideBtn.Text = "×"
+hideBtn.Font = FONT_BOLD
+hideBtn.TextSize = 18
+hideBtn.TextColor3 = COLOR_DIM
+hideBtn.AutoButtonColor = false
+hideBtn.Position = UDim2.fromOffset(MENU_W - 38, 8)
+hideBtn.Size = UDim2.fromOffset(28, 28)
+hideBtn.Parent = header
+
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.fromOffset(92, 30)
+miniBtn.Position = UDim2.fromOffset(12, 72)
+miniBtn.BackgroundColor3 = COLOR_BG
+miniBtn.BorderSizePixel = 0
+miniBtn.Text = "F · RB"
+miniBtn.Font = FONT_BOLD
+miniBtn.TextSize = 12
+miniBtn.TextColor3 = COLOR_TEXT
+miniBtn.AutoButtonColor = false
+miniBtn.Visible = false
+miniBtn.Parent = gui
+addCorner(miniBtn, 9)
+addStroke(miniBtn, COLOR_ACCENT, 1, 0.25)
+
+local function setMenuVisible(visible)
+    main.Visible = visible
+    miniBtn.Visible = not visible
+end
+hideBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
+miniBtn.MouseButton1Click:Connect(function() setMenuVisible(true) end)
+
+local TABS = { "АИМ", "ESP", "КАМЕРА", "ВИЗУАЛ", "ФИШКИ", "КОНФИГИ" }
+local CONTENT_Y = 90
+local CONTENT_W = MENU_W - 24
+local CONTENT_H = 300
+local tabButtons = {}
+local pages = {}
+local selectTab
+
+do
+    local gap = 4
+    local tabW = (CONTENT_W - gap * (#TABS - 1)) / #TABS
+    for i, title in ipairs(TABS) do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.fromOffset(tabW, 30)
+        btn.Position = UDim2.fromOffset(12 + (i - 1) * (tabW + gap), 52)
+        btn.BackgroundColor3 = COLOR_PANEL
+        btn.BorderSizePixel = 0
+        btn.Text = title
+        btn.Font = FONT_MED
+        btn.TextSize = 10
+        btn.TextColor3 = COLOR_DIM
+        btn.AutoButtonColor = false
+        btn.Parent = main
+        addCorner(btn, 8)
+        tabButtons[i] = btn
+
+        local page = Instance.new("Frame")
+        page.BackgroundTransparency = 1
+        page.Position = UDim2.fromOffset(12, CONTENT_Y)
+        page.Size = UDim2.fromOffset(CONTENT_W, CONTENT_H)
+        page.Visible = false
+        page.Parent = main
+        pages[i] = page
+    end
+
+    selectTab = function(index)
+        for i = 1, #TABS do
+            local active = (i == index)
+            tabButtons[i].BackgroundColor3 = active and COLOR_ACCENT or COLOR_PANEL
+            tabButtons[i].TextColor3 = active and COLOR_TEXT or COLOR_DIM
+            pages[i].Visible = active
+        end
+    end
+
+    for i = 1, #TABS do
+        tabButtons[i].MouseButton1Click:Connect(function() selectTab(i) end)
+    end
+end
+
+local uiRefreshers = {}
+
+local function makeToggle(parent, x, y, w, labelText, key, onChange)
+    local btn = Instance.new("TextButton")
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.AutoButtonColor = false
+    btn.Position = UDim2.fromOffset(x, y)
+    btn.Size = UDim2.fromOffset(w, 28)
+    btn.Parent = parent
+
+    local box = Instance.new("Frame")
+    box.Size = UDim2.fromOffset(16, 16)
+    box.Position = UDim2.new(0, 0, 0.5, -8)
+    box.BackgroundColor3 = Color3.fromRGB(32, 32, 42)
+    box.BorderSizePixel = 0
+    box.Parent = btn
+    addCorner(box, 4)
+    local stroke = addStroke(box, Color3.fromRGB(70, 70, 90), 1, 0)
+
+    local check = Instance.new("TextLabel")
+    check.BackgroundTransparency = 1
+    check.Size = UDim2.fromScale(1, 1)
+    check.Font = FONT_BOLD
+    check.Text = "✓"
+    check.TextSize = 12
+    check.TextColor3 = COLOR_TEXT
+    check.Parent = box
+    makeLabel(btn, labelText, 24, 0, w - 24, 28, 12, COLOR_TEXT, FONT)
+
+    local function refresh()
+        local on = CONFIG[key] == true
+        box.BackgroundColor3 = on and COLOR_ACCENT or Color3.fromRGB(32, 32, 42)
+        stroke.Color = on and COLOR_ACCENT or Color3.fromRGB(70, 70, 90)
+        check.Visible = on
+    end
+    uiRefreshers[#uiRefreshers + 1] = refresh
+
+    btn.MouseButton1Click:Connect(function()
+        CONFIG[key] = not CONFIG[key]
+        refresh()
+        saveConfig()
+        if onChange then
+            onChange()
+        end
+    end)
+    refresh()
+end
+
+local function makeSlider(parent, x, y, w, labelText, key, minVal, maxVal, step, fmt, onChange)
+    local holder = Instance.new("Frame")
+    holder.BackgroundTransparency = 1
+    holder.Position = UDim2.fromOffset(x, y)
+    holder.Size = UDim2.fromOffset(w, 38)
+    holder.Parent = parent
+
+    makeLabel(holder, labelText, 0, 0, w - 76, 16, 12, COLOR_DIM, FONT)
+    local valueLabel = makeLabel(holder, "", w - 80, 0, 80, 16, 12, COLOR_TEXT, FONT_MED, Enum.TextXAlignment.Right)
+
+    local area = Instance.new("Frame")
+    area.BackgroundTransparency = 1
+    area.Position = UDim2.fromOffset(0, 22)
+    area.Size = UDim2.fromOffset(w, 14)
+    area.Parent = holder
+
+    local bgBar = Instance.new("Frame")
+    bgBar.BackgroundColor3 = Color3.fromRGB(44, 44, 58)
+    bgBar.BorderSizePixel = 0
+    bgBar.Position = UDim2.fromOffset(0, 5)
+    bgBar.Size = UDim2.fromOffset(w, 4)
+    bgBar.Parent = area
+    addCorner(bgBar, 2)
+
+    local fillBar = Instance.new("Frame")
+    fillBar.BackgroundColor3 = COLOR_ACCENT
+    fillBar.BorderSizePixel = 0
+    fillBar.Position = UDim2.fromOffset(0, 5)
+    fillBar.Size = UDim2.fromOffset(0, 4)
+    fillBar.Parent = area
+    addCorner(fillBar, 2)
+
+    local knob = Instance.new("Frame")
+    knob.BackgroundColor3 = COLOR_TEXT
+    knob.BorderSizePixel = 0
+    knob.Size = UDim2.fromOffset(12, 12)
+    knob.Position = UDim2.fromOffset(0, 1)
+    knob.Parent = area
+    addCorner(knob, 6)
+
+    local hit = Instance.new("TextButton")
+    hit.BackgroundTransparency = 1
+    hit.Text = ""
+    hit.AutoButtonColor = false
+    hit.Size = UDim2.fromScale(1, 1)
+    hit.Parent = area
+
+    local function setValue(value)
+        value = math.clamp(value, minVal, maxVal)
+        CONFIG[key] = value
+        local pct = (maxVal > minVal) and ((value - minVal) / (maxVal - minVal)) or 0
+        fillBar.Size = UDim2.fromOffset(math.max(0, pct * w), 4)
+        knob.Position = UDim2.fromOffset(math.clamp(pct * w - 6, -4, w - 8), 1)
+        valueLabel.Text = string.format(fmt, value)
+        if onChange then
+            onChange(value)
+        end
+    end
+
+    local function updateFromMouse(mouseX)
+        local rel = math.clamp((mouseX - hit.AbsolutePosition.X) / math.max(hit.AbsoluteSize.X, 1), 0, 1)
+        local raw = minVal + rel * (maxVal - minVal)
+        local value = minVal + math.floor((raw - minVal) / step + 0.5) * step
+        if step >= 1 then
+            value = math.floor(value + 0.5)
+        else
+            value = math.floor(value * 100 + 0.5) / 100
+        end
+        setValue(value)
+    end
+
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            activeSlider = { update = updateFromMouse }
+            updateFromMouse(UserInputService:GetMouseLocation().X)
+        end
+    end)
+
+    setValue(CONFIG[key])
+    uiRefreshers[#uiRefreshers + 1] = function()
+        setValue(CONFIG[key] or minVal)
+    end
+end
+
+local function makeChoice(parent, x, y, w, labelText, key, options, onChange)
+    local holder = Instance.new("Frame")
+    holder.BackgroundTransparency = 1
+    holder.Position = UDim2.fromOffset(x, y)
+    holder.Size = UDim2.fromOffset(w, 30)
+    holder.Parent = parent
+
+    makeLabel(holder, labelText, 0, 0, 110, 30, 12, COLOR_DIM, FONT)
+
+    local btn = Instance.new("TextButton")
+    btn.Position = UDim2.fromOffset(116, 0)
+    btn.Size = UDim2.fromOffset(w - 116, 30)
+    btn.BackgroundColor3 = Color3.fromRGB(36, 36, 47)
+    btn.BorderSizePixel = 0
+    btn.Font = FONT_MED
+    btn.TextSize = 12
+    btn.TextColor3 = COLOR_TEXT
+    btn.AutoButtonColor = false
+    btn.Parent = holder
+    addCorner(btn, 6)
+    addStroke(btn, Color3.fromRGB(58, 58, 76), 1, 0)
+
+    local function refresh()
+        local index = math.clamp(math.floor((tonumber(CONFIG[key]) or 1) + 0.5), 1, #options)
+        CONFIG[key] = index
+        btn.Text = options[index]
+    end
+    uiRefreshers[#uiRefreshers + 1] = refresh
+
+    btn.MouseButton1Click:Connect(function()
+        local index = math.clamp(math.floor((tonumber(CONFIG[key]) or 1) + 0.5), 1, #options)
+        index = (index % #options) + 1
+        CONFIG[key] = index
+        refresh()
+        saveConfig()
+        if onChange then
+            onChange(index)
+        end
+    end)
+    refresh()
+end
+
+local function bindText(bind)
+    local kind, name = bind:match("^(%a+):(.+)$")
+    if kind == "mouse" then
+        if name == "MouseButton1" then return "ЛКМ" end
+        if name == "MouseButton2" then return "ПКМ" end
+        if name == "MouseButton3" then return "СКМ" end
+        return name or bind
+    end
+    return name or bind
+end
+
+local function makeKeybind(parent, x, y, w, labelText, key)
+    makeLabel(parent, labelText, x, y, 160, 26, 12, COLOR_DIM, FONT)
+    local btn = Instance.new("TextButton")
+    btn.Position = UDim2.fromOffset(x + 166, y)
+    btn.Size = UDim2.fromOffset(w - 166, 26)
+    btn.BackgroundColor3 = Color3.fromRGB(36, 36, 47)
+    btn.BorderSizePixel = 0
+    btn.Font = FONT_MED
+    btn.TextSize = 12
+    btn.TextColor3 = COLOR_TEXT
+    btn.AutoButtonColor = false
+    btn.Parent = parent
+    addCorner(btn, 6)
+    addStroke(btn, Color3.fromRGB(58, 58, 76), 1, 0)
+
+    refreshBind = function()
+        if captureKeybind then
+            return
+        end
+        btn.Text = bindText(CONFIG[key])
+        btn.TextColor3 = COLOR_TEXT
+    end
+
+    btn.MouseButton1Click:Connect(function()
+        captureKeybind = true
+        btn.Text = "Нажмите клавишу..."
+        btn.TextColor3 = COLOR_ACCENT
+    end)
+    refreshBind()
+    uiRefreshers[#uiRefreshers + 1] = function()
+        refreshBind()
+    end
+end
+
+do
+    local page = pages[1]
+    local colW = 150
+    makeToggle(page, 0, 0, colW, "Аимбот", "aim_enabled")
+    makeToggle(page, 156, 0, colW, "В голову", "aim_head")
+    makeToggle(page, 0, 28, colW, "Проверка стен", "aim_walls")
+    makeToggle(page, 156, 28, colW, "Только враги", "aim_team")
+    makeToggle(page, 0, 56, colW, "Круг FOV", "aim_fovcircle")
+    makeToggle(page, 156, 56, colW, "Всегда включён", "aim_always")
+    makeSlider(page, 0, 92, CONTENT_W, "FOV", "aim_fov", 20, 600, 5, "%d px")
+    makeSlider(page, 0, 130, CONTENT_W, "Плавность", "aim_smooth", 1, 20, 1, "%d")
+    makeKeybind(page, 0, 176, CONTENT_W, "Клавиша удержания", "aim_bind")
+    local hint = makeLabel(page, "Цель — ближайший к прицелу игрок внутри круга FOV.", 0, 206, CONTENT_W, 18, 10, COLOR_DIM, FONT)
+    hint.TextTruncate = Enum.TextTruncate.AtEnd
+end
+
+do
+    local page = pages[2]
+    local colW = 150
+    makeToggle(page, 0, 0, colW, "ESP", "esp_enabled")
+    makeToggle(page, 156, 0, colW, "Имена", "esp_names")
+    makeToggle(page, 0, 28, colW, "Дистанция", "esp_dist")
+    makeToggle(page, 156, 28, colW, "HP-бар", "esp_hp")
+    makeToggle(page, 0, 56, colW, "Трейсеры", "esp_tracer")
+    makeToggle(page, 156, 56, colW, "Круг головы", "esp_head")
+    makeSlider(page, 0, 92, CONTENT_W, "Макс. дистанция", "esp_maxdist", 50, 3000, 50, "%d м")
+    local note = makeLabel(page, "Классическое ESP: бокс, полоса здоровья, имя и дистанция. Рисуется через Drawing API поверх игры.", 0, 142, CONTENT_W, 54, 11, COLOR_DIM, FONT)
+    note.TextWrapped = true
+    note.TextYAlignment = Enum.TextYAlignment.Top
+    makeToggle(page, 0, 200, CONTENT_W, "Линии гранат", "esp_grenade_path")
+end
+
+do
+    local page = pages[3]
+    makeToggle(page, 0, 0, CONTENT_W, "Камера на груди (bodycam)", "cam_enabled")
+    makeSlider(page, 0, 34, CONTENT_W, "FOV камеры", "cam_fov", 50, 110, 1, "%d°")
+    makeSlider(page, 0, 72, CONTENT_W, "Смещение вперёд", "cam_offset", -0.5, 2.0, 0.05, "%.2f")
+    local note = makeLabel(page, "Камера закреплена на уровне груди и смотрит туда же, куда обычная камера. Обзор — мышью, как обычно. Свой персонаж скрывается, чтобы не мешал обзору.", 0, 118, CONTENT_W, 78, 11, COLOR_DIM, FONT)
+    note.TextWrapped = true
+    note.TextYAlignment = Enum.TextYAlignment.Top
+end
+
+do
+    local page = pages[4]
+    local colW = 150
+    makeToggle(page, 0, 0, colW, "Цветокор", "vis_cc", applyVisuals)
+    makeToggle(page, 156, 0, colW, "Свой FOV", "vis_fov_enabled")
+    makeChoice(page, 0, 28, CONTENT_W, "Небо", "vis_sky", SKY_PRESET_NAMES, applyVisuals)
+    makeSlider(page, 0, 62, CONTENT_W, "FOV камеры", "vis_fov", 40, 120, 1, "%d°")
+    makeSlider(page, 0, 100, CONTENT_W, "Тон экрана", "vis_tint_hue", 0, 360, 1, "%d°", applyColorCorrection)
+    makeSlider(page, 0, 138, CONTENT_W, "Сила тона", "vis_tint_strength", 0, 100, 1, "%d%%", applyColorCorrection)
+    makeSlider(page, 0, 176, CONTENT_W, "Насыщенность", "vis_sat", -100, 100, 1, "%+d", applyColorCorrection)
+    makeSlider(page, 0, 214, CONTENT_W, "Яркость", "vis_bright", -100, 100, 1, "%+d", applyColorCorrection)
+    makeSlider(page, 0, 252, CONTENT_W, "Контраст", "vis_contrast", -100, 100, 1, "%+d", applyColorCorrection)
+end
+
+do
+    local page = pages[5]
+    local colW = 150
+    makeToggle(page, 0, 0, colW, "Анти-флеш", "util_antiflash")
+    makeToggle(page, 156, 0, colW, "Без тумана", "util_nofog", applyVisuals)
+    makeToggle(page, 0, 28, colW, "Прицел", "util_crosshair")
+    makeToggle(page, 156, 28, colW, "FPS / пинг", "util_fps")
+    makeToggle(page, 0, 56, colW, "Гранаты: сигнал", "util_grenade_warn")
+    makeSlider(page, 0, 92, CONTENT_W, "Прицел: длина", "util_crosshair_size", 3, 24, 1, "%d px")
+    makeSlider(page, 0, 130, CONTENT_W, "Прицел: зазор", "util_crosshair_gap", 0, 16, 1, "%d px")
+    local note = makeLabel(page, "Анти-флеш убирает засветку и скриншот вспышки. Сигнал гранат показывает ближайшие гранаты и тип (флешка/молотов/декой).", 0, 168, CONTENT_W, 60, 10, COLOR_DIM, FONT)
+    note.TextWrapped = true
+    note.TextYAlignment = Enum.TextYAlignment.Top
+end
+
+local refreshConfigUI = function() end
+local switchProfile, createProfile, deleteProfile, resetActiveProfile, applyPreset
+
+local function refreshAllUI()
+    for i = 1, #uiRefreshers do
+        pcall(uiRefreshers[i])
+    end
+    refreshBind()
+    applyVisuals()
+    refreshConfigUI()
+end
+
+do
+    local page = pages[6]
+    local activeLabel = makeLabel(page, "", 0, 0, CONTENT_W, 18, 12, COLOR_TEXT, FONT_MED)
+    activeLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+    local function panelButton(x, y, w, h, text, bg, color, strokeColor)
+        local btn = Instance.new("TextButton")
+        btn.Position = UDim2.fromOffset(x, y)
+        btn.Size = UDim2.fromOffset(w, h)
+        btn.BackgroundColor3 = bg or Color3.fromRGB(36, 36, 47)
+        btn.BorderSizePixel = 0
+        btn.Font = FONT_MED
+        btn.TextSize = 11
+        btn.TextColor3 = color or COLOR_TEXT
+        btn.Text = text
+        btn.AutoButtonColor = false
+        btn.Parent = page
+        addCorner(btn, 6)
+        addStroke(btn, strokeColor or Color3.fromRGB(58, 58, 76), 1, 0)
+        return btn
+    end
+
+    local configStatus = makeLabel(page, "Профили: " .. CONFIG_FILE, 0, 280, CONTENT_W, 18, 10, COLOR_DIM, FONT)
+    configStatus.TextTruncate = Enum.TextTruncate.AtEnd
+
+    local saveBtn = panelButton(0, 24, 98, 28, "Сохранить")
+    local resetBtn = panelButton(104, 24, 98, 28, "Сброс")
+    local deleteBtn = panelButton(208, 24, 98, 28, "Удалить", Color3.fromRGB(46, 26, 32), COLOR_DANGER, COLOR_DANGER)
+
+    local nameBox = Instance.new("TextBox")
+    nameBox.Position = UDim2.fromOffset(0, 58)
+    nameBox.Size = UDim2.fromOffset(198, 28)
+    nameBox.BackgroundColor3 = Color3.fromRGB(36, 36, 47)
+    nameBox.BorderSizePixel = 0
+    nameBox.Font = FONT_MED
+    nameBox.TextSize = 12
+    nameBox.TextColor3 = COLOR_TEXT
+    nameBox.PlaceholderText = "Имя нового конфига"
+    nameBox.PlaceholderColor3 = COLOR_DIM
+    nameBox.Text = ""
+    nameBox.ClearTextOnFocus = false
+    nameBox.Parent = page
+    addCorner(nameBox, 6)
+    addStroke(nameBox, Color3.fromRGB(58, 58, 76), 1, 0)
+
+    local createBtn = panelButton(204, 58, 102, 28, "Создать")
+
+    local rowButtons = {}
+    local rowNames = {}
+    for i = 1, 4 do
+        local row = panelButton(0, 94 + (i - 1) * 30, CONTENT_W, 26, "", Color3.fromRGB(30, 30, 40), COLOR_DIM)
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        rowButtons[i] = row
+        row.MouseButton1Click:Connect(function()
+            local name = rowNames[i]
+            if name then
+                local _, msg = switchProfile(name)
+                configStatus.Text = msg
+            end
+        end)
+    end
+
+    local prevBtn = panelButton(0, 216, 44, 24, "◀")
+    local pageLabel = makeLabel(page, "1 / 1", 50, 216, 206, 24, 11, COLOR_DIM, FONT, Enum.TextXAlignment.Center)
+    local nextBtn = panelButton(262, 216, 44, 24, "▶")
+
+    local presetLegit = panelButton(0, 248, 98, 28, "Legit", Color3.fromRGB(30, 44, 36), Color3.fromRGB(150, 230, 170), Color3.fromRGB(50, 90, 62))
+    local presetRage = panelButton(104, 248, 98, 28, "Rage", Color3.fromRGB(50, 24, 28), Color3.fromRGB(255, 130, 120), Color3.fromRGB(120, 44, 50))
+    local presetCinema = panelButton(208, 248, 98, 28, "Кино", Color3.fromRGB(30, 34, 58), Color3.fromRGB(150, 180, 255), Color3.fromRGB(54, 68, 124))
+
+    local profilePage = 1
+    refreshConfigUI = function()
+        local names = {}
+        for name in pairs(configProfiles) do
+            names[#names + 1] = name
+        end
+        table.sort(names)
+        local total = #names
+        local maxPage = math.max(1, math.ceil(total / 4))
+        profilePage = math.clamp(profilePage, 1, maxPage)
+        activeLabel.Text = "Активный конфиг: " .. activeProfile
+        pageLabel.Text = string.format("%d / %d", profilePage, maxPage)
+        prevBtn.Visible = maxPage > 1
+        nextBtn.Visible = maxPage > 1
+        for i = 1, 4 do
+            local btn = rowButtons[i]
+            local name = names[(profilePage - 1) * 4 + i]
+            if name then
+                rowNames[i] = name
+                btn.Visible = true
+                local active = (name == activeProfile)
+                btn.Text = (active and "● " or "○ ") .. name
+                btn.TextColor3 = active and COLOR_TEXT or COLOR_DIM
+                btn.BackgroundColor3 = active and Color3.fromRGB(44, 34, 74) or Color3.fromRGB(30, 30, 40)
+            else
+                rowNames[i] = nil
+                btn.Visible = false
+            end
+        end
+    end
+
+    prevBtn.MouseButton1Click:Connect(function()
+        profilePage = math.max(1, profilePage - 1)
+        refreshConfigUI()
+    end)
+    nextBtn.MouseButton1Click:Connect(function()
+        profilePage = profilePage + 1
+        refreshConfigUI()
+    end)
+
+    saveBtn.MouseButton1Click:Connect(function()
+        saveConfig()
+        configStatus.Text = "Сохранено: " .. activeProfile
+    end)
+    resetBtn.MouseButton1Click:Connect(function()
+        local _, msg = resetActiveProfile()
+        configStatus.Text = msg
+    end)
+    deleteBtn.MouseButton1Click:Connect(function()
+        local _, msg = deleteProfile(activeProfile)
+        configStatus.Text = msg
+    end)
+    createBtn.MouseButton1Click:Connect(function()
+        local ok, msg = createProfile(nameBox.Text)
+        if ok then
+            nameBox.Text = ""
+        end
+        configStatus.Text = msg
+    end)
+    presetLegit.MouseButton1Click:Connect(function()
+        local _, msg = applyPreset("Legit")
+        configStatus.Text = msg
+    end)
+    presetRage.MouseButton1Click:Connect(function()
+        local _, msg = applyPreset("Rage")
+        configStatus.Text = msg
+    end)
+    presetCinema.MouseButton1Click:Connect(function()
+        local _, msg = applyPreset("Кино")
+        configStatus.Text = msg
+    end)
+
+    refreshConfigUI()
+end
+
+switchProfile = function(name)
+    if type(name) ~= "string" or configProfiles[name] == nil then
+        return false, "Конфиг не найден"
+    end
+    activeProfile = name
+    applyConfigValues(configProfiles[name])
+    clampConfig()
+    refreshAllUI()
+    saveConfig()
+    return true, "Загружен: " .. name
+end
+
+createProfile = function(rawName)
+    local name = normalizeProfileName(rawName)
+    if not name then
+        return false, "Введите имя конфига"
+    end
+    if #name > 20 then
+        return false, "Имя до 20 символов"
+    end
+    configProfiles[name] = copyConfigValues(CONFIG)
+    activeProfile = name
+    saveConfig()
+    refreshConfigUI()
+    return true, "Создан: " .. name
+end
+
+deleteProfile = function(name)
+    name = name or activeProfile
+    if name == "default" then
+        return false, "default удалить нельзя"
+    end
+    if configProfiles[name] == nil then
+        return false, "Конфиг не найден"
+    end
+    configProfiles[name] = nil
+    if activeProfile == name then
+        local fallback = nil
+        if configProfiles["default"] ~= nil then
+            fallback = "default"
+        else
+            fallback = next(configProfiles)
+        end
+        if not fallback then
+            configProfiles["default"] = copyConfigValues(nil)
+            fallback = "default"
+        end
+        activeProfile = fallback
+        applyConfigValues(configProfiles[activeProfile])
+        clampConfig()
+    end
+    saveConfig()
+    refreshAllUI()
+    return true, "Удалён: " .. name
+end
+
+resetActiveProfile = function()
+    applyConfigValues(nil)
+    clampConfig()
+    configProfiles[activeProfile] = copyConfigValues(CONFIG)
+    refreshAllUI()
+    saveConfig()
+    return true, "Сброшено: " .. activeProfile
+end
+
+applyPreset = function(presetName)
+    local presetValues = CONFIG_PRESETS[presetName]
+    if not presetValues then
+        return false, "Пресет не найден"
+    end
+    if configProfiles[presetName] == nil then
+        configProfiles[presetName] = copyConfigValues(presetValues)
+    end
+    return switchProfile(presetName)
+end
+
+refreshAllUI()
+
+
+local sep = Instance.new("Frame")
+sep.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
+sep.BorderSizePixel = 0
+sep.Position = UDim2.fromOffset(12, 392)
+sep.Size = UDim2.fromOffset(CONTENT_W, 1)
+sep.Parent = main
+
+local statusLabel = makeLabel(main, "ESP: 0  ·  Цель: —", 14, 398, 204, 30, 11, COLOR_DIM, FONT)
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+local unloadBtn = Instance.new("TextButton")
+unloadBtn.Position = UDim2.fromOffset(MENU_W - 100, 398)
+unloadBtn.Size = UDim2.fromOffset(86, 30)
+unloadBtn.BackgroundColor3 = Color3.fromRGB(46, 26, 32)
+unloadBtn.BorderSizePixel = 0
+unloadBtn.Font = FONT_MED
+unloadBtn.Text = "Выгрузить"
+unloadBtn.TextSize = 12
+unloadBtn.TextColor3 = COLOR_DANGER
+unloadBtn.AutoButtonColor = false
+unloadBtn.Parent = main
+addCorner(unloadBtn, 8)
+addStroke(unloadBtn, COLOR_DANGER, 1, 0.55)
+
+selectTab(1)
+
+local fovCircle = nil
+if DrawingLib then
+    local ok, circle = pcall(function() return DrawingLib.new("Circle") end)
+    if ok and circle then
+        fovCircle = circle
+        fovCircle.Thickness = 1
+        fovCircle.Filled = false
+        fovCircle.Transparency = 0.75
+        fovCircle.Color = Color3.fromRGB(255, 255, 255)
+        fovCircle.Visible = false
+        fovCircle.ZIndex = 1
+    end
+end
+
+CONFIG._u = {
+    crosshair = nil,
+    hud = nil,
+    warnLabels = nil,
+    warnAccum = 0,
+    fpsAccum = 0,
+    fpsFrames = 0,
+    fpsValue = 60,
+    stats = nil,
+}
+if DrawingLib then
+    local okCross, cross = pcall(function()
+        local out = {}
+        local uiFont = (DrawingLib.Fonts and DrawingLib.Fonts.System) or 0
+        for i = 1, 4 do
+            local line = DrawingLib.new("Line")
+            line.From = Vector2.new(0, 0)
+            line.To = Vector2.new(0, 0)
+            line.Thickness = 2
+            line.Color = Color3.fromRGB(245, 245, 250)
+            line.Transparency = 0.15
+            line.Visible = false
+            line.ZIndex = 5
+            out[i] = line
+        end
+        local dot = DrawingLib.new("Circle")
+        dot.Position = Vector2.new(0, 0)
+        dot.Radius = 1.5
+        dot.Thickness = 1
+        dot.Filled = true
+        dot.Color = Color3.fromRGB(245, 245, 250)
+        dot.Transparency = 0.1
+        dot.Visible = false
+        dot.ZIndex = 5
+        out[5] = dot
+        return out
+    end)
+    if okCross and cross then
+        CONFIG._u.crosshair = cross
+    end
+    local okHud, htext = pcall(function() return DrawingLib.new("Text") end)
+    if okHud and htext then
+        CONFIG._u.hud = htext
+        CONFIG._u.hud.Font = (DrawingLib.Fonts and DrawingLib.Fonts.System) or 0
+        CONFIG._u.hud.Size = 14
+        CONFIG._u.hud.Position = Vector2.new(10, 10)
+        CONFIG._u.hud.Text = ""
+        CONFIG._u.hud.Color = Color3.fromRGB(235, 235, 245)
+        CONFIG._u.hud.Outline = true
+        CONFIG._u.hud.OutlineColor = Color3.fromRGB(0, 0, 0)
+        CONFIG._u.hud.Visible = false
+        CONFIG._u.hud.ZIndex = 6
+    end
+    local okWarn, labels = pcall(function()
+        local out = {}
+        for i = 1, 3 do
+            local txt = DrawingLib.new("Text")
+            txt.Font = (DrawingLib.Fonts and DrawingLib.Fonts.System) or 0
+            txt.Size = 15
+            txt.Position = Vector2.new(0, 0)
+            txt.Text = ""
+            txt.Center = true
+            txt.Color = Color3.fromRGB(255, 180, 60)
+            txt.Outline = true
+            txt.OutlineColor = Color3.fromRGB(0, 0, 0)
+            txt.Transparency = 0.05
+            txt.Visible = false
+            txt.ZIndex = 6
+            out[i] = txt
+        end
+        return out
+    end)
+    if okWarn and labels then
+        CONFIG._u.warnLabels = labels
+    end
+end
+do
+    local okStats, stats = pcall(function() return game:GetService("Stats") end)
+    if okStats then
+        CONFIG._u.stats = stats
+    end
+end
+
+local destroyed = false
+local savedFov = nil
+local bodycamWasOn = false
+local savedVisFov = nil
+local visFovWasOn = false
+local aimPoint, aimTargetName = nil, nil
+local espCount = 0
+local statusAccum = 0
+local visibleRoots = {}
+local visibleRootCount = 0
+
+local hiddenLocalParts = {}
+local hiddenLocalChar = nil
+local hiddenLocalScanAt = 0
+
+local function hideLocalCharParts(char)
+    for _, item in ipairs(char:GetDescendants()) do
+        if item:IsA("BasePart") and hiddenLocalParts[item] == nil then
+            hiddenLocalParts[item] = item.LocalTransparencyModifier or 0
+            item.LocalTransparencyModifier = 1
+        end
+    end
+end
+
+local function setLocalCharHidden(char, hidden)
+    if hidden then
+        if not char then
+            return
+        end
+        local now = os.clock()
+        if hiddenLocalChar ~= char then
+            hiddenLocalChar = char
+            hiddenLocalScanAt = now
+            hideLocalCharParts(char)
+        elseif now - hiddenLocalScanAt >= 0.5 then
+            
+            hiddenLocalScanAt = now
+            hideLocalCharParts(char)
+        end
+    else
+        hiddenLocalChar = nil
+        hiddenLocalScanAt = 0
+        for item, original in pairs(hiddenLocalParts) do
+            if item.Parent then
+                item.LocalTransparencyModifier = original
+            end
+        end
+        table.clear(hiddenLocalParts)
+    end
+end
+
+local AIM_LOST_GRACE = 0.25
+local aimState = {
+    active = false,
+    dir = nil,
+    lostAt = nil,
+}
+
+local function resetAimState()
+    aimState.active = false
+    aimState.dir = nil
+    aimState.lostAt = nil
+end
+
+do
+    function CONFIG._u.purgeFlashEffects()
+        local pg = nil
+        local ok, found = pcall(function()
+            return LocalPlayer:FindFirstChild("PlayerGui")
+        end)
+        if ok and found then
+            pg = found
+        else
+            local okDirect, direct = pcall(function()
+                return LocalPlayer.PlayerGui
+            end)
+            if okDirect and direct then
+                pg = direct
+            end
+        end
+        if pg then
+            local names = { "FlashbangEffect", "FlashScreenshot" }
+            for i = 1, #names do
+                local obj = pg:FindFirstChild(names[i])
+                if obj then
+                    pcall(function() obj:Destroy() end)
+                end
+            end
+        end
+        local flashCC = Lighting:FindFirstChild("FlashbangColorCorrection")
+        if flashCC then
+            pcall(function() flashCC:Destroy() end)
+        end
+    end
+
+    function CONFIG._u.readPing()
+        local stats = CONFIG._u.stats
+        if not stats then
+            return nil
+        end
+        local ok, value = pcall(function()
+            local item = stats.Network.ServerStatsItem["Data Ping"]
+            return item:GetValue()
+        end)
+        if ok and type(value) == "number" then
+            return value
+        end
+        return nil
+    end
+
+    function CONFIG._u.updateCrosshair(vp, onTarget)
+        local crosshair = CONFIG._u.crosshair
+        if not crosshair then
+            return
+        end
+        if not CONFIG.util_crosshair then
+            for i = 1, 5 do
+                local d = crosshair[i]
+                if d.Visible then
+                    d.Visible = false
+                end
+            end
+            return
+        end
+        local cx, cy = vp.X * 0.5, vp.Y * 0.5
+        local gap = CONFIG.util_crosshair_gap
+        local len = CONFIG.util_crosshair_size
+        local color = onTarget and COLOR_ACCENT or Color3.fromRGB(245, 245, 250)
+        local up = crosshair[1]
+        up.From = Vector2.new(cx, cy - gap - len)
+        up.To = Vector2.new(cx, cy - gap)
+        local down = crosshair[2]
+        down.From = Vector2.new(cx, cy + gap)
+        down.To = Vector2.new(cx, cy + gap + len)
+        local left = crosshair[3]
+        left.From = Vector2.new(cx - gap - len, cy)
+        left.To = Vector2.new(cx - gap, cy)
+        local right = crosshair[4]
+        right.From = Vector2.new(cx + gap, cy)
+        right.To = Vector2.new(cx + gap + len, cy)
+        local dot = crosshair[5]
+        dot.Position = Vector2.new(cx, cy)
+        dot.Radius = 1.5
+        for i = 1, 5 do
+            local d = crosshair[i]
+            if d.Color ~= color then
+                d.Color = color
+            end
+            if not d.Visible then
+                d.Visible = true
+            end
+        end
+    end
+
+    function CONFIG._u.refreshGrenadeWarnings(cam, now)
+        local warnLabels = CONFIG._u.warnLabels
+        if not warnLabels then
+            return
+        end
+        if not CONFIG.util_grenade_warn then
+            for i = 1, #warnLabels do
+                local txt = warnLabels[i]
+                if txt.Visible then
+                    txt.Visible = false
+                    txt.Text = ""
+                end
+            end
+            return
+        end
+        local refPos = cam.CFrame.Position
+        local char = getPlayerCharacter(LocalPlayer)
+        if char then
+            local rig = getAimRig(LocalPlayer, char, now)
+            local root = rig and rig.root
+            if root then
+                refPos = root.Position
+            end
+        end
+        local list = {}
+        local debris = Workspace:FindFirstChild("Debris")
+        if debris then
+            local ok, children = pcall(function() return debris:GetChildren() end)
+            if ok and children then
+                for i = 1, #children do
+                    local item = children[i]
+                    local gname = item:GetAttribute("GrenadeName")
+                    if type(gname) == "string" and gname ~= "" then
+                        local part = getGrenadePart(item)
+                        if part and part.Position then
+                            local dist = (part.Position - refPos).Magnitude
+                            if dist <= 150 then
+                                list[#list + 1] = { name = gname, dist = dist }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(list, function(a, b)
+            return a.dist < b.dist
+        end)
+        local vp = cam.ViewportSize
+        local shown = math.min(#list, #warnLabels)
+        for i = 1, #warnLabels do
+            local txt = warnLabels[i]
+            if i <= shown then
+                local g = list[i]
+                local lower = string.lower(g.name)
+                local tag = "ГРАНАТА"
+                if string.find(lower, "flash", 1, true) then
+                    tag = "ФЛЕШКА"
+                elseif string.find(lower, "molotov", 1, true) then
+                    tag = "МОЛОТОВ"
+                elseif string.find(lower, "decoy", 1, true) then
+                    tag = "ДЕКОЙ"
+                end
+                txt.Text = string.format("%s: %s  ·  %d м", tag, g.name, math.floor(g.dist + 0.5))
+                txt.Color = grenadeColor(g.name)
+                txt.Position = Vector2.new(vp.X * 0.5, 84 + (i - 1) * 20)
+                txt.Visible = true
+            elseif txt.Visible then
+                txt.Visible = false
+                txt.Text = ""
+            end
+        end
+    end
+end
+
+local function onFrame(dt)
+    if destroyed then
+        return
+    end
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return
+    end
+    dt = dt or (1 / 60)
+    local now = os.clock()
+    if refreshBotCharacters then
+        refreshBotCharacters(now)
+    end
+    local localChar = getPlayerCharacter(LocalPlayer)
+    local vp = cam.ViewportSize
+    if CONFIG.util_antiflash then
+        CONFIG._u.purgeFlashEffects()
+    end
+    if CONFIG.util_nofog then
+        if Lighting.FogStart ~= 0 then
+            Lighting.FogStart = 0
+        end
+        if Lighting.FogEnd ~= 100000 then
+            Lighting.FogEnd = 100000
+        end
+        if atmosphereObject and atmosphereObject.Parent and atmosphereObject.Density ~= 0 then
+            atmosphereObject.Density = 0
+        end
+    end
+
+   
+    local rot = cam.CFrame.Rotation
+    local chestPos, charLook = nil, nil
+    if CONFIG.cam_enabled and localChar and not isPlayerDead(LocalPlayer, localChar) then
+        chestPos, charLook = getChestAnchor(localChar, now)
+    end
+    if chestPos then
+        if not bodycamWasOn then
+            savedFov = cam.FieldOfView
+        end
+        bodycamWasOn = true
+        local pos = chestPos + charLook * CONFIG.cam_offset
+        cam.CFrame = CFrame.new(pos) * rot
+        setLocalCharHidden(localChar, true)
+        if cam.FieldOfView ~= CONFIG.cam_fov then
+            cam.FieldOfView = CONFIG.cam_fov
+        end
+    elseif bodycamWasOn then
+        bodycamWasOn = false
+        setLocalCharHidden(nil, false)
+        if savedFov then
+            cam.FieldOfView = savedFov
+        end
+    end
+
+    if not chestPos then
+        if CONFIG.vis_fov_enabled then
+            if not visFovWasOn then
+                savedVisFov = cam.FieldOfView
+                visFovWasOn = true
+            end
+            if cam.FieldOfView ~= CONFIG.vis_fov then
+                cam.FieldOfView = CONFIG.vis_fov
+            end
+        elseif visFovWasOn then
+            visFovWasOn = false
+            if savedVisFov then
+                cam.FieldOfView = savedVisFov
+            end
+        end
+    end
+  
+    local aimHeld = CONFIG.aim_enabled
+        and isWindowActive()
+        and UserInputService:GetFocusedTextBox() == nil
+        and (CONFIG.aim_always or isBindDown())
+    if aimHeld then
+        aimPoint, aimTargetName = findAimTarget(cam, localChar, now)
+    else
+        aimPoint, aimTargetName = nil, nil
+    end
+
+    local aimActive = false
+    if aimHeld and aimPoint then
+        local curCF = cam.CFrame
+        local from = curCF.Position
+        local wantVec = aimPoint - from
+        if wantVec.Magnitude > 0.05 then
+            local wantDir = wantVec.Unit
+            if not aimState.active or not aimState.dir then
+                aimState.active = true
+                aimState.dir = curCF.LookVector
+            else
+        
+                local alpha = 1 - math.exp(-dt * 26 / math.max(CONFIG.aim_smooth, 1))
+                local nextDir = aimState.dir:Lerp(wantDir, math.clamp(alpha, 0, 1))
+                if nextDir.Magnitude > 1e-4 then
+                    aimState.dir = nextDir.Unit
+                else
+                    aimState.dir = wantDir
+                end
+            end
+            aimState.lostAt = nil
+            aimActive = true
+            cam.CFrame = CFrame.lookAt(from, from + aimState.dir)
+        else
+            resetAimState()
+        end
+    elseif aimHeld and not aimPoint then
+  
+        if aimState.active and aimState.dir then
+            if not aimState.lostAt then
+                aimState.lostAt = now
+            elseif now - aimState.lostAt > AIM_LOST_GRACE then
+                resetAimState()
+            end
+        end
+    else
+        resetAimState()
+    end
+
+  
+    if fovCircle then
+        if CONFIG.aim_enabled and CONFIG.aim_fovcircle then
+            fovCircle.Visible = true
+            fovCircle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+            fovCircle.Radius = CONFIG.aim_fov
+            fovCircle.Color = aimActive and COLOR_ACCENT or Color3.fromRGB(255, 255, 255)
+        elseif fovCircle.Visible then
+            fovCircle.Visible = false
+        end
+    end
+    CONFIG._u.updateCrosshair(vp, aimActive)
+
+   
+    espCount = 0
+    visibleRootCount = 0
+    if DrawingLib then
+        local players = Players:GetPlayers()
+        for i = 1, #players do
+            local plr = players[i]
+            if plr ~= LocalPlayer then
+                local st = espStates[plr]
+                if not st then
+                    local ok, created = pcall(buildEspState)
+                    if ok and created then
+                        st = created
+                        espStates[plr] = st
+                    end
+                end
+                if st then
+                    if CONFIG.esp_enabled then
+                        if updateEspPlayer(plr, st, cam, vp, now) then
+                            espCount = espCount + 1
+                            if st.shownPos then
+                                visibleRootCount = visibleRootCount + 1
+                                visibleRoots[visibleRootCount] = st.shownPos
+                            end
+                        end
+                    else
+                        hideEspState(st)
+                    end
+                end
+            end
+        end
+
+        for i = 1, #botList do
+            local desc = botList[i]
+            local st = espStates[desc]
+            if not st then
+                local ok, created = pcall(buildEspState)
+                if ok and created then
+                    st = created
+                    espStates[desc] = st
+                end
+            end
+            if st then
+                if CONFIG.esp_enabled then
+                    if updateEspPlayer(desc, st, cam, vp, now) then
+                        espCount = espCount + 1
+                        if st.shownPos then
+                            visibleRootCount = visibleRootCount + 1
+                            visibleRoots[visibleRootCount] = st.shownPos
+                        end
+                    end
+                else
+                    hideEspState(st)
+                end
+            end
+        end
+
+        if CONFIG.esp_enabled then
+            soundPollAccum = soundPollAccum + dt
+            if soundPollAccum >= SOUND_POLL_INTERVAL then
+                soundPollAccum = 0
+                pollSoundMarks(now)
+            end
+            local localRootPos = nil
+            if localChar then
+                local lrig = getAimRig(LocalPlayer, localChar, now)
+                local lroot = lrig and lrig.root
+                if lroot then
+                    localRootPos = lroot.Position
+                end
+            end
+            updateSoundMarks(cam, vp, now, visibleRoots, visibleRootCount, localRootPos)
+            if CONFIG.esp_grenade_path then
+                updateGrenadePaths(cam, vp, now, dt)
+            else
+                clearGrenades()
+            end
+        else
+            for i = 1, #markStates do
+                hideMarkState(markStates[i])
+            end
+            clearGrenades()
+        end
+    end
+
+ 
+    if not CONFIG.util_grenade_warn then
+        CONFIG._u.warnAccum = 0
+        CONFIG._u.refreshGrenadeWarnings(cam, now)
+    else
+        CONFIG._u.warnAccum = CONFIG._u.warnAccum + dt
+        if CONFIG._u.warnAccum >= 0.1 then
+            CONFIG._u.warnAccum = 0
+            CONFIG._u.refreshGrenadeWarnings(cam, now)
+        end
+    end
+    local hud = CONFIG._u.hud
+    if hud then
+        CONFIG._u.fpsAccum = CONFIG._u.fpsAccum + dt
+        CONFIG._u.fpsFrames = CONFIG._u.fpsFrames + 1
+        if CONFIG._u.fpsAccum >= 0.25 then
+            CONFIG._u.fpsValue = CONFIG._u.fpsFrames / CONFIG._u.fpsAccum
+            CONFIG._u.fpsAccum = 0
+            CONFIG._u.fpsFrames = 0
+            if CONFIG.util_fps then
+                local ping = CONFIG._u.readPing()
+                local pingText = ping and string.format("  |  PING %d ms", math.floor(ping + 0.5)) or ""
+                hud.Text = string.format("FPS %d%s  |  ESP %d", math.floor(CONFIG._u.fpsValue + 0.5), pingText, espCount)
+                hud.Position = Vector2.new(10, 10)
+                hud.Visible = true
+            else
+                hud.Visible = false
+            end
+        elseif not CONFIG.util_fps and hud.Visible then
+            hud.Visible = false
+        end
+    end
+
+  
+    statusAccum = statusAccum + dt
+    if statusAccum >= 0.15 and statusLabel then
+        statusAccum = 0
+        if not DrawingLib then
+            statusLabel.Text = "Drawing API недоступен"
+        else
+            statusLabel.Text = string.format("ESP: %d  ·  Цель: %s", espCount, aimTargetName or "—")
+        end
+    end
+end
+
+local connections = {}
+local function track(conn)
+    connections[#connections + 1] = conn
+    return conn
+end
+
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if captureKeybind then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            if input.KeyCode == Enum.KeyCode.Escape or input.KeyCode == Enum.KeyCode.RightShift then
+                captureKeybind = false
+                refreshBind()
+                return
+            end
+            if input.KeyCode ~= Enum.KeyCode.Unknown then
+                CONFIG.aim_bind = "key:" .. input.KeyCode.Name
+                captureKeybind = false
+                saveConfig()
+                refreshBind()
+            end
+        elseif input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.MouseButton2
+            or input.UserInputType == Enum.UserInputType.MouseButton3 then
+            CONFIG.aim_bind = "mouse:" .. input.UserInputType.Name
+            captureKeybind = false
+            saveConfig()
+            refreshBind()
+        end
+        return
+    end
+    if gameProcessed then
+        return
+    end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        setMenuVisible(not main.Visible)
+    end
+end))
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement then
+        local mouse = UserInputService:GetMouseLocation()
+        if activeSlider then
+            activeSlider.update(mouse.X)
+        end
+        if draggingWindow then
+            local cam = Workspace.CurrentCamera
+            local vp = (cam and cam.ViewportSize) or Vector2.new(1920, 1080)
+            local nx = math.clamp(mouse.X - draggingWindow.offset.X, 0, math.max(0, vp.X - MENU_W))
+            local ny = math.clamp(mouse.Y - draggingWindow.offset.Y, 0, math.max(0, vp.Y - MENU_H))
+            main.Position = UDim2.fromOffset(nx, ny)
+        end
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if activeSlider then
+            activeSlider = nil
+            saveConfig()
+        end
+        draggingWindow = nil
+    end
+end))
+
+track(header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        local mouse = UserInputService:GetMouseLocation()
+        local absPos = main.AbsolutePosition
+        draggingWindow = { offset = Vector2.new(mouse.X - absPos.X, mouse.Y - absPos.Y) }
+    end
+end))
+
+track(Players.PlayerRemoving:Connect(function(plr)
+    local st = espStates[plr]
+    if st then
+        destroyEspState(st)
+        espStates[plr] = nil
+    end
+end))
+
+local api
+local function destroy()
+    if destroyed then
+        return
+    end
+    destroyed = true
+    saveConfig()
+    pcall(function() RunService:UnbindFromRenderStep(RENDER_STEP_NAME) end)
+    for _, conn in ipairs(connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    for plr, st in pairs(espStates) do
+        destroyEspState(st)
+        espStates[plr] = nil
+    end
+    for i = 1, #markStates do
+        destroyMarkState(markStates[i])
+        markStates[i] = nil
+    end
+    table.clear(soundMarks)
+    table.clear(knownSoundParts)
+    soundInitialized = false
+    clearGrenades()
+    table.clear(botDescriptors)
+    table.clear(botList)
+    botScanAt = -math.huge
+    if fovCircle then
+        pcall(function() fovCircle:Remove() end)
+        fovCircle = nil
+    end
+    if CONFIG._u.crosshair then
+        for i = 1, #CONFIG._u.crosshair do
+            pcall(function() CONFIG._u.crosshair[i]:Remove() end)
+        end
+        CONFIG._u.crosshair = nil
+    end
+    if CONFIG._u.hud then
+        pcall(function() CONFIG._u.hud:Remove() end)
+        CONFIG._u.hud = nil
+    end
+    if CONFIG._u.warnLabels then
+        for i = 1, #CONFIG._u.warnLabels do
+            pcall(function() CONFIG._u.warnLabels[i]:Remove() end)
+        end
+        CONFIG._u.warnLabels = nil
+    end
+    setLocalCharHidden(nil, false)
+    resetAimState()
+    if bodycamWasOn and savedFov then
+        local cam = Workspace.CurrentCamera
+        if cam then
+            pcall(function() cam.FieldOfView = savedFov end)
+        end
+        bodycamWasOn = false
+    end
+    if visFovWasOn and savedVisFov then
+        local cam = Workspace.CurrentCamera
+        if cam then
+            pcall(function() cam.FieldOfView = savedVisFov end)
+        end
+        visFovWasOn = false
+    end
+    destroyVisuals()
+    pcall(function() gui:Destroy() end)
+    local env = getExecutorEnv()
+    if env and env.FLauncherRB == api then
+        env.FLauncherRB = nil
+    end
+   
+end
+
+api = { destroy = destroy }
+if execEnv then
+    execEnv.FLauncherRB = api
+end
+unloadBtn.MouseButton1Click:Connect(destroy)
+
+RunService:BindToRenderStep(RENDER_STEP_NAME, Enum.RenderPriority.Last.Value, onFrame)
+
+local execName = "executor"
+if type(identifyexecutor) == "function" then
+    local ok, name = pcall(identifyexecutor)
+    if ok and type(name) == "string" then
+        execName = name
+    end
+end
+if not DrawingLib then
+    warn("[F Launcher RB] Drawing API не найден — ESP и круг FOV отключены")
+end
+-- 67 я люблю дипсик 
