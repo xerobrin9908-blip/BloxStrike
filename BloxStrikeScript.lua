@@ -355,6 +355,7 @@ local CONFIG = {
     util_crosshair_gap = 4,
     util_fps = false,
     util_grenade_warn = false,
+    util_bhop = false,
 }
 
 local DEFAULT_CONFIG = {}
@@ -3222,9 +3223,10 @@ do
     makeToggle(page, 0, 28, colW, "Прицел", "util_crosshair")
     makeToggle(page, 156, 28, colW, "FPS / пинг", "util_fps")
     makeToggle(page, 0, 56, colW, "Гранаты: сигнал", "util_grenade_warn")
+    makeToggle(page, 156, 56, colW, "Банихоп", "util_bhop")
     makeSlider(page, 0, 92, CONTENT_W, "Прицел: длина", "util_crosshair_size", 3, 24, 1, "%d px")
     makeSlider(page, 0, 130, CONTENT_W, "Прицел: зазор", "util_crosshair_gap", 0, 16, 1, "%d px")
-    local note = makeLabel(page, "Анти-флеш убирает засветку и скриншот вспышки. Сигнал гранат показывает ближайшие гранаты и тип (флешка/молотов/декой).", 0, 168, CONTENT_W, 60, 10, COLOR_DIM, FONT)
+    local note = makeLabel(page, "Анти-флеш убирает засветку и скриншот вспышки. Сигнал гранат показывает ближайшие гранаты и тип (флешка/молотов/декой). Банихоп: удерживайте пробел — прыжки в момент приземления.", 0, 168, CONTENT_W, 78, 10, COLOR_DIM, FONT)
     note.TextWrapped = true
     note.TextYAlignment = Enum.TextYAlignment.Top
 end
@@ -3513,6 +3515,11 @@ CONFIG._u = {
     fpsFrames = 0,
     fpsValue = 60,
     stats = nil,
+    bhop = {
+        lastJump = 0,
+        controllerChecked = false,
+        controller = nil,
+    },
 }
 if DrawingLib then
     local okCross, cross = pcall(function()
@@ -3807,6 +3814,114 @@ do
         return true
     end
 
+    function CONFIG._u.stepBhop(localChar, now)
+        local st = CONFIG._u.bhop
+        if not localChar or isPlayerDead(LocalPlayer, localChar) then
+            return
+        end
+        if not isWindowActive() or UserInputService:GetFocusedTextBox() ~= nil then
+            return
+        end
+        local chatting = false
+        local okChat, chatVal = pcall(function()
+            return LocalPlayer:GetAttribute("IsPlayerChatting")
+        end)
+        if okChat then
+            chatting = chatVal == true
+        end
+        if chatting then
+            return
+        end
+        local okHeld, held = pcall(function()
+            return UserInputService:IsKeyDown(Enum.KeyCode.Space)
+        end)
+        if not okHeld or not held then
+            return
+        end
+        local humanoid = localChar:FindFirstChildOfClass("Humanoid")
+        if not humanoid or (humanoid.Health or 0) <= 0 then
+            return
+        end
+        local hst = Enum.HumanoidStateType
+        if hst then
+            local okState, state = pcall(function()
+                return humanoid:GetState()
+            end)
+            if okState and state then
+                if state == hst.Jumping
+                    or state == hst.Freefall
+                    or state == hst.Climbing
+                    or state == hst.Swimming
+                    or state == hst.Dead
+                    or state == hst.Seated
+                    or state == hst.Physics
+                    or state == hst.PlatformStanding then
+                    return
+                end
+            end
+        end
+        local mat = Enum.Material
+        if mat then
+            local okFloor, floorMat = pcall(function()
+                return humanoid.FloorMaterial
+            end)
+            if okFloor and floorMat ~= nil and floorMat == mat.Air then
+                return
+            end
+        end
+        local root = localChar:FindFirstChild("HumanoidRootPart")
+        if root then
+            local okVel, vel = pcall(function()
+                return root.AssemblyLinearVelocity
+            end)
+            if okVel and vel and vel.Y > 2 then
+                return
+            end
+        end
+        if now - st.lastJump < 0.04 then
+            return
+        end
+        if not st.controllerChecked then
+            st.controllerChecked = true
+            local okRs, rs = pcall(function()
+                return game:GetService("ReplicatedStorage")
+            end)
+            if okRs and rs then
+                local okCtrl, ctrl = pcall(function()
+                    local controllers = rs:FindFirstChild("Controllers")
+                    local mod = controllers and controllers:FindFirstChild("CharacterController")
+                    if not mod then
+                        return nil
+                    end
+                    local loaded = require(mod)
+                    if type(loaded) == "table" and type(loaded.jump) == "function" then
+                        return loaded
+                    end
+                    return nil
+                end)
+                if okCtrl and ctrl then
+                    st.controller = ctrl
+                end
+            end
+        end
+        local jumped = false
+        if st.controller then
+            local okJump = pcall(function()
+                st.controller.jump()
+            end)
+            jumped = okJump
+        end
+        if not jumped then
+            local okHuman = pcall(function()
+                humanoid.Jump = true
+            end)
+            jumped = okHuman
+        end
+        if jumped then
+            st.lastJump = now
+        end
+    end
+
     function CONFIG._u.purgeFlashEffects()
         local pg = nil
         local ok, found = pcall(function()
@@ -3985,6 +4100,9 @@ local function onFrame(dt)
     end
     local localChar = getPlayerCharacter(LocalPlayer)
     local vp = cam.ViewportSize
+    if CONFIG.util_bhop then
+        CONFIG._u.stepBhop(localChar, now)
+    end
     if CONFIG.util_antiflash then
         CONFIG._u.purgeFlashEffects()
     end
