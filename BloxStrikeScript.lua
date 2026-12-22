@@ -3642,15 +3642,171 @@ local aimState = {
     active = false,
     dir = nil,
     lostAt = nil,
+    mouseChecked = false,
+    mouseFn = false,
+    gainX = -0.0016,
+    gainY = -0.0016,
+    pendingX = 0,
+    pendingY = 0,
+    sentX = 0,
+    sentY = 0,
+    prevYaw = nil,
+    prevPitch = nil,
 }
 
 local function resetAimState()
     aimState.active = false
     aimState.dir = nil
     aimState.lostAt = nil
+    aimState.pendingX = 0
+    aimState.pendingY = 0
+    aimState.sentX = 0
+    aimState.sentY = 0
+    aimState.prevYaw = nil
+    aimState.prevPitch = nil
 end
 
 do
+    local function wrapAngle(a)
+        while a > math.pi do
+            a = a - 2 * math.pi
+        end
+        while a < -math.pi do
+            a = a + 2 * math.pi
+        end
+        return a
+    end
+
+    local function lookToAngles(look)
+        local yaw = math.atan2(-look.X, -look.Z)
+        local pitch = math.asin(math.clamp(look.Y, -1, 1))
+        return yaw, pitch
+    end
+
+    local function resolveMouseMover()
+        local fn = nil
+        local ok, direct = pcall(function()
+            return mousemoverel
+        end)
+        if ok and type(direct) == "function" then
+            fn = direct
+        end
+        if not fn then
+            local env = getExecutorEnv()
+            if env and type(env.mousemoverel) == "function" then
+                fn = env.mousemoverel
+            end
+        end
+        if not fn and type(_G) == "table" and type(_G.mousemoverel) == "function" then
+            fn = _G.mousemoverel
+        end
+        if not fn then
+            local okLib, lib = pcall(function()
+                return Input
+            end)
+            if okLib and type(lib) == "table" and type(lib.MoveMouse) == "function" then
+                fn = function(x, y)
+                    lib.MoveMouse(x, y)
+                end
+            end
+        end
+        return fn
+    end
+
+    function CONFIG._u.getMouseMover()
+        if not aimState.mouseChecked then
+            aimState.mouseChecked = true
+            aimState.mouseFn = resolveMouseMover() or false
+        end
+        if aimState.mouseFn then
+            return aimState.mouseFn
+        end
+        return nil
+    end
+
+    function CONFIG._u.stepMouseAim(cam, aimPoint, dt)
+        local mouseFn = CONFIG._u.getMouseMover()
+        if not mouseFn then
+            return nil
+        end
+        local mb = UserInputService.MouseBehavior
+        local locked = mb == nil or mb == Enum.MouseBehavior.LockCenter or mb == Enum.MouseBehavior.LockCurrentPosition
+        local curCF = cam.CFrame
+        local curYaw, curPitch = lookToAngles(curCF.LookVector)
+        if locked and aimState.prevYaw ~= nil then
+            local sentX, sentY = aimState.sentX, aimState.sentY
+            if math.abs(sentX) >= 2 then
+                local dyaw = wrapAngle(curYaw - aimState.prevYaw)
+                local ratio = dyaw / sentX
+                if ratio < -0.00002 and ratio > -0.05 then
+                    local target = math.clamp(ratio, -0.02, -0.0002)
+                    aimState.gainX = aimState.gainX * 0.65 + target * 0.35
+                end
+            end
+            if math.abs(sentY) >= 2 then
+                local dpitch = curPitch - aimState.prevPitch
+                local ratio = dpitch / sentY
+                if ratio < -0.00002 and ratio > -0.05 then
+                    local target = math.clamp(ratio, -0.02, -0.0002)
+                    aimState.gainY = aimState.gainY * 0.65 + target * 0.35
+                end
+            end
+        end
+        aimState.prevYaw = curYaw
+        aimState.prevPitch = curPitch
+        aimState.sentX = 0
+        aimState.sentY = 0
+        if not locked then
+            aimState.active = false
+            aimState.pendingX = 0
+            aimState.pendingY = 0
+            return false
+        end
+        local from = curCF.Position
+        local wantVec = aimPoint - from
+        if wantVec.Magnitude <= 0.05 then
+            resetAimState()
+            aimState.prevYaw = curYaw
+            aimState.prevPitch = curPitch
+            return false
+        end
+        local wantYaw, wantPitch = lookToAngles(wantVec.Unit)
+        local errYaw = wrapAngle(wantYaw - curYaw)
+        local errPitch = wantPitch - curPitch
+        aimState.active = true
+        aimState.lostAt = nil
+        local alpha = 1 - math.exp(-dt * 26 / math.max(CONFIG.aim_smooth, 1))
+        local stepYaw = errYaw * alpha
+        local stepPitch = errPitch * alpha
+        if math.abs(stepYaw) > 0.0005 or math.abs(stepPitch) > 0.0005 then
+            local px = stepYaw / aimState.gainX + aimState.pendingX
+            local py = stepPitch / aimState.gainY + aimState.pendingY
+            local maxStep = 300
+            if px > maxStep then
+                px = maxStep
+            elseif px < -maxStep then
+                px = -maxStep
+            end
+            if py > maxStep then
+                py = maxStep
+            elseif py < -maxStep then
+                py = -maxStep
+            end
+            local sendX = px >= 0 and math.floor(px) or math.ceil(px)
+            local sendY = py >= 0 and math.floor(py) or math.ceil(py)
+            aimState.pendingX = px - sendX
+            aimState.pendingY = py - sendY
+            if sendX ~= 0 or sendY ~= 0 then
+                local ok = pcall(mouseFn, sendX, sendY)
+                if ok then
+                    aimState.sentX = sendX
+                    aimState.sentY = sendY
+                end
+            end
+        end
+        return true
+    end
+
     function CONFIG._u.purgeFlashEffects()
         local pg = nil
         local ok, found = pcall(function()
@@ -3903,31 +4059,50 @@ local function onFrame(dt)
 
     local aimActive = false
     if aimHeld and aimPoint then
-        local curCF = cam.CFrame
-        local from = curCF.Position
-        local wantVec = aimPoint - from
-        if wantVec.Magnitude > 0.05 then
-            local wantDir = wantVec.Unit
-            if not aimState.active or not aimState.dir then
-                aimState.active = true
-                aimState.dir = curCF.LookVector
-            else
-                local alpha = 1 - math.exp(-dt * 26 / math.max(CONFIG.aim_smooth, 1))
-                local nextDir = aimState.dir:Lerp(wantDir, math.clamp(alpha, 0, 1))
-                if nextDir.Magnitude > 1e-4 then
-                    aimState.dir = nextDir.Unit
+        local mouseResult = CONFIG._u.stepMouseAim(cam, aimPoint, dt)
+        if mouseResult == nil then
+            local curCF = cam.CFrame
+            local from = curCF.Position
+            local wantVec = aimPoint - from
+            if wantVec.Magnitude > 0.05 then
+                local wantDir = wantVec.Unit
+                if not aimState.active or not aimState.dir then
+                    aimState.active = true
+                    aimState.dir = curCF.LookVector
                 else
-                    aimState.dir = wantDir
+                    local alpha = 1 - math.exp(-dt * 26 / math.max(CONFIG.aim_smooth, 1))
+                    local nextDir = aimState.dir:Lerp(wantDir, math.clamp(alpha, 0, 1))
+                    if nextDir.Magnitude > 1e-4 then
+                        aimState.dir = nextDir.Unit
+                    else
+                        aimState.dir = wantDir
+                    end
                 end
+                aimState.lostAt = nil
+                aimActive = true
+                cam.CFrame = CFrame.lookAt(from, from + aimState.dir)
+            else
+                resetAimState()
             end
-            aimState.lostAt = nil
-            aimActive = true
-            cam.CFrame = CFrame.lookAt(from, from + aimState.dir)
         else
-            resetAimState()
+            aimActive = mouseResult
         end
     elseif aimHeld and not aimPoint then
-        if aimState.active and aimState.dir then
+        if CONFIG._u.getMouseMover() then
+            aimState.sentX = 0
+            aimState.sentY = 0
+            aimState.prevYaw = nil
+            aimState.prevPitch = nil
+            aimState.pendingX = 0
+            aimState.pendingY = 0
+            if aimState.active then
+                if not aimState.lostAt then
+                    aimState.lostAt = now
+                elseif now - aimState.lostAt > AIM_LOST_GRACE then
+                    resetAimState()
+                end
+            end
+        elseif aimState.active and aimState.dir then
             if not aimState.lostAt then
                 aimState.lostAt = now
             elseif now - aimState.lostAt > AIM_LOST_GRACE then
@@ -4245,5 +4420,4 @@ end
 if not DrawingLib then
     warn("[F Launcher RB] Drawing API не найден — ESP и круг FOV отключены")
 end
-print(string.format("[F Launcher RB] загружен (%s). Меню: RightShift. Клавиша прицела: %s", execName, bindText(CONFIG.aim_bind)))
 -- 67 я люблю дипсик
