@@ -369,9 +369,15 @@ local CONFIG = {
     esp_head = true,
     esp_maxdist = 1200,
     esp_grenade_path = true,
+    esp_bones = false,
+    esp_chams = false,
+    esp_team_colors = false,
+    esp_vis_colors = false,
     cam_enabled = false,
     cam_fov = 75,
     cam_offset = 0.35,
+    skin_enabled = false,
+    skin_preset = 1,
     vis_cc = false,
     vis_tint_hue = 210,
     vis_tint_strength = 0,
@@ -489,6 +495,36 @@ local CONFIG_PRESETS = {
     },
 }
 
+CONFIG._espPalette = {
+    [0] = Color3.fromRGB(255, 80, 80),
+    [1] = Color3.fromRGB(255, 170, 60),
+    [2] = Color3.fromRGB(85, 255, 130),
+    [3] = Color3.fromRGB(80, 200, 255),
+    [4] = Color3.fromRGB(255, 255, 255),
+}
+
+CONFIG._skelPairs = {
+    { "Head", "UpperTorso" },
+    { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" },
+    { "UpperTorso", "RightUpperArm" },
+    { "LowerTorso", "LeftUpperLeg" },
+    { "LowerTorso", "RightUpperLeg" },
+    { "LeftUpperArm", "LeftLowerArm" },
+    { "LeftLowerArm", "LeftHand" },
+    { "RightUpperArm", "RightLowerArm" },
+    { "RightLowerArm", "RightHand" },
+    { "LeftUpperLeg", "LeftLowerLeg" },
+    { "LeftLowerLeg", "LeftFoot" },
+    { "RightUpperLeg", "RightLowerLeg" },
+    { "RightLowerLeg", "RightFoot" },
+    { "Head", "Torso" },
+    { "Torso", "Left Arm" },
+    { "Torso", "Right Arm" },
+    { "Torso", "Left Leg" },
+    { "Torso", "Right Leg" },
+}
+
 local aimBindKind = "mouse"
 local aimBindInputType = Enum.UserInputType.MouseButton2
 local aimBindKeyCode = nil
@@ -532,6 +568,7 @@ local function clampConfig()
     CONFIG.trig_delay = math.clamp(math.floor((tonumber(CONFIG.trig_delay) or 30) + 0.5), 0, 300)
     CONFIG.trig_interval = math.clamp(math.floor((tonumber(CONFIG.trig_interval) or 90) + 0.5), 30, 500)
     CONFIG.util_radar_range = math.clamp(math.floor((tonumber(CONFIG.util_radar_range) or 150) + 0.5), 30, 500)
+    CONFIG.skin_preset = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5), 1, 12)
     local function validBind(value)
         if type(value) ~= "string" then
             return false
@@ -1023,6 +1060,16 @@ local function buildEspState()
     st.lastRootT = nil
     st.culledBadPos = nil
     st.shownPos = nil
+    st.boneLines = nil
+    st.boneCache = nil
+    st.boneSource = nil
+    st.boneLayout = nil
+    st.hl = nil
+    st.hlChar = nil
+    st.hlState = nil
+    st.vis = nil
+    st.visAt = nil
+    st.visChar = nil
     return st
 end
 
@@ -1037,6 +1084,19 @@ local function hideEspState(st)
             obj.Visible = false
         end
     end
+    if st.boneLines then
+        for i = 1, #st.boneLines do
+            local ln = st.boneLines[i]
+            if ln then
+                ln.Visible = false
+            end
+        end
+    end
+    if st.hl then
+        pcall(function()
+            st.hl.Enabled = false
+        end)
+    end
 end
 
 local function destroyEspState(st)
@@ -1048,6 +1108,21 @@ local function destroyEspState(st)
         if obj then
             pcall(function() obj:Remove() end)
         end
+    end
+    if st.boneLines then
+        for i = 1, #st.boneLines do
+            local ln = st.boneLines[i]
+            if ln then
+                pcall(function() ln:Remove() end)
+            end
+        end
+        st.boneLines = nil
+    end
+    if st.hl then
+        pcall(function() st.hl:Destroy() end)
+        st.hl = nil
+        st.hlChar = nil
+        st.hlState = nil
     end
 end
 
@@ -1245,6 +1320,7 @@ local function refreshPartSnap(sp, part)
     end
     sp.cf = part.CFrame
     sp.hidden = part.Transparency >= 0.98
+    sp.name = part.Name
 end
 
 local function computeSnapshotBounds(snap, includeHidden, ox, oy, oz)
@@ -1513,11 +1589,43 @@ local function updateEspPlayer(plr, st, cam, vp, now)
     local cx = (minX + maxX) * 0.5
     local cache = st.cache
 
+    local isMate = isTeammate(plr)
+    local visNow = true
+    if CONFIG.esp_vis_colors then
+        if st.visChar ~= char or not st.visAt or (now - st.visAt) >= 0.12 then
+            st.visChar = char
+            st.visAt = now
+            local los = false
+            if charLive and char then
+                local lchar = getPlayerCharacter(LocalPlayer)
+                local cp = cam.CFrame.Position
+                local off = Vector3.new(offsetX, offsetY, offsetZ)
+                if snap.headPos then
+                    los = hasLineOfSight(cp, char, snap.headPos + off, cam, lchar, true)
+                end
+                if not los and snap.rootPos then
+                    los = hasLineOfSight(cp, char, snap.rootPos + off + Vector3.new(0, 0.6, 0), cam, lchar, true)
+                end
+            end
+            st.vis = los
+        end
+        visNow = st.vis == true
+    end
+    local colorState = 4
+    if CONFIG.esp_team_colors or CONFIG.esp_vis_colors then
+        colorState = isMate and 2 or 0
+        if CONFIG.esp_vis_colors and not visNow then
+            colorState = colorState + 1
+        end
+    end
+    local col = CONFIG._espPalette[colorState] or CONFIG._espPalette[4]
+
     st.shown = true
     st.shownPos = Vector3.new(refX, refY, refZ)
     st.box.Visible = true
     setCached(st.box, cache.box, "Position", Vector2.new(minX, minY))
     setCached(st.box, cache.box, "Size", Vector2.new(boxW, boxH))
+    setCached(st.box, cache.box, "Color", col)
 
     if CONFIG.esp_hp then
         local barX, barW = minX - 7, 4
@@ -1545,6 +1653,7 @@ local function updateEspPlayer(plr, st, cam, vp, now)
         st.name.Visible = true
         setCached(st.name, cache.name, "Text", displayName)
         setCached(st.name, cache.name, "Position", Vector2.new(cx, minY - 10))
+        setCached(st.name, cache.name, "Color", col)
     else
         st.name.Visible = false
     end
@@ -1561,6 +1670,7 @@ local function updateEspPlayer(plr, st, cam, vp, now)
         st.tracer.Visible = true
         setCached(st.tracer, cache.tracer, "From", Vector2.new(screenW * 0.5, screenH))
         setCached(st.tracer, cache.tracer, "To", Vector2.new(cx, maxY))
+        setCached(st.tracer, cache.tracer, "Color", col)
     else
         st.tracer.Visible = false
     end
@@ -1577,6 +1687,7 @@ local function updateEspPlayer(plr, st, cam, vp, now)
                 st.headCircle.Visible = true
                 setCached(st.headCircle, cache.headCircle, "Position", Vector2.new(hc.X, hc.Y))
                 setCached(st.headCircle, cache.headCircle, "Radius", math.clamp(radius, 2, 80))
+                setCached(st.headCircle, cache.headCircle, "Color", col)
             else
                 st.headCircle.Visible = false
             end
@@ -1585,6 +1696,132 @@ local function updateEspPlayer(plr, st, cam, vp, now)
         end
     else
         st.headCircle.Visible = false
+    end
+
+    if CONFIG.esp_bones then
+        if st.boneSource ~= snap then
+            st.boneSource = snap
+            local idx = {}
+            for i = 1, #snap.parts do
+                local sp = snap.parts[i]
+                if sp.name then
+                    idx[sp.name] = i
+                end
+            end
+            local layout = {}
+            local defs = CONFIG._skelPairs
+            for i = 1, #defs do
+                local a = idx[defs[i][1]]
+                local b = idx[defs[i][2]]
+                if a and b then
+                    layout[#layout + 1] = { a, b }
+                end
+            end
+            st.boneLayout = layout
+        end
+        local layout = st.boneLayout or {}
+        local lines = st.boneLines
+        if not lines then
+            lines = {}
+            st.boneLines = lines
+            st.boneCache = {}
+        end
+        for i = #lines + 1, #layout do
+            local ok, ln = pcall(function()
+                return DrawingLib.new("Line")
+            end)
+            if not ok or not ln then
+                break
+            end
+            ln.Thickness = 1
+            ln.Transparency = 0.25
+            ln.Color = col
+            ln.Visible = false
+            ln.ZIndex = 2
+            lines[i] = ln
+            st.boneCache[i] = {}
+        end
+        local off = Vector3.new(offsetX, offsetY, offsetZ)
+        local snapParts = snap.parts
+        for i = 1, #lines do
+            local ln = lines[i]
+            local pair = layout[i]
+            local shown = false
+            if ln and pair then
+                local sa = snapParts[pair[1]]
+                local sb = snapParts[pair[2]]
+                if sa and sb and not sa.hidden and not sb.hidden then
+                    local pa = cam:WorldToViewportPoint(sa.cf.Position + off)
+                    local pb = cam:WorldToViewportPoint(sb.cf.Position + off)
+                    if pa.Z > 0.05 and pb.Z > 0.05 then
+                        local bc = st.boneCache[i]
+                        ln.Visible = true
+                        setCached(ln, bc, "From", Vector2.new(pa.X, pa.Y))
+                        setCached(ln, bc, "To", Vector2.new(pb.X, pb.Y))
+                        setCached(ln, bc, "Color", col)
+                        shown = true
+                    end
+                end
+            end
+            if not shown and ln then
+                ln.Visible = false
+            end
+        end
+    elseif st.boneLines then
+        for i = 1, #st.boneLines do
+            local ln = st.boneLines[i]
+            if ln and ln.Visible then
+                ln.Visible = false
+            end
+        end
+    end
+
+    if CONFIG.esp_chams and not isMate then
+        local hl = st.hl
+        if hl and (st.hlChar ~= char or hl.Parent ~= char) then
+            pcall(function() hl:Destroy() end)
+            hl = nil
+            st.hl = nil
+            st.hlChar = nil
+            st.hlState = nil
+        end
+        if not hl then
+            local ok, created = pcall(function()
+                local h = Instance.new("Highlight")
+                h.Name = "FLauncherRB_Chams"
+                h.Adornee = char
+                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                h.OutlineColor = Color3.fromRGB(255, 255, 255)
+                h.OutlineSize = 1
+                h.FillTransparency = 0.55
+                h.Parent = char
+                return h
+            end)
+            if ok and created then
+                hl = created
+                st.hl = hl
+                st.hlChar = char
+                st.hlState = nil
+            end
+        end
+        if hl then
+            if st.hlState ~= colorState or hl.Enabled ~= true then
+                st.hlState = colorState
+                local fill = col
+                if colorState == 4 then
+                    fill = CONFIG._espPalette[0]
+                end
+                pcall(function()
+                    hl.FillColor = fill
+                    hl.Enabled = true
+                end)
+            end
+        end
+    elseif st.hl and st.hl.Enabled then
+        st.hlState = nil
+        pcall(function()
+            st.hl.Enabled = false
+        end)
     end
     return true
 end
@@ -2604,19 +2841,471 @@ local function applyColorCorrection()
     colorCorrection.Contrast = CONFIG.vis_contrast / 100
 end
 
-CONFIG._smoke = {
-    folders = setmetatable({}, { __mode = "k" }),
-    emitters = setmetatable({}, { __mode = "k" }),
-    atmospheres = setmetatable({}, { __mode = "k" }),
-    accum = 0,
-}
+CONFIG._fx = (function()
+local fxPgCached = nil
 
-function CONFIG._smoke.isSmokeName(name)
+local function fxGetPlayerGui()
+    if fxPgCached ~= nil and fxPgCached.Parent ~= nil then
+        return fxPgCached
+    end
+    local ok, found = pcall(function()
+        return LocalPlayer:FindFirstChild("PlayerGui")
+    end)
+    if ok and found then
+        fxPgCached = found
+        return found
+    end
+    local okDirect, direct = pcall(function()
+        return LocalPlayer.PlayerGui
+    end)
+    if okDirect and direct then
+        fxPgCached = direct
+        return direct
+    end
+    return nil
+end
+
+local function fxIsFullscreen(obj)
+    if obj == nil then
+        return false
+    end
+    local cam = Workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize
+    if vp ~= nil and vp.X > 0 and vp.Y > 0 then
+        local abs = obj.AbsoluteSize
+        return abs.X >= vp.X * 0.85 and abs.Y >= vp.Y * 0.85
+    end
+    local sz = obj.Size
+    if sz == nil then
+        return false
+    end
+    local x, y = sz.X, sz.Y
+    if typeof(x) == "UDim" and typeof(y) == "UDim" then
+        return x.Scale >= 0.9 and y.Scale >= 0.9
+    end
+    return false
+end
+
+local function fxColorMatch(r, g, b, mode)
+    if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
+        return false
+    end
+    if mode == "flash" then
+        return r >= 0.78 and g >= 0.78 and b >= 0.78
+    end
+    local maxc = math.max(r, g, b)
+    local minc = math.min(r, g, b)
+    return maxc - minc <= 0.14 and maxc >= 0.45
+end
+
+local function fxOverlayLooksLike(obj, mode)
+    local cls = obj.ClassName
+    if cls ~= "Frame" and cls ~= "CanvasGroup" and cls ~= "ImageLabel" then
+        return false
+    end
+            
+    local bg = obj.BackgroundColor3
+    local bt = obj.BackgroundTransparency
+    if bg ~= nil and (type(bt) ~= "number" or bt <= 0.8) then
+        if fxColorMatch(bg.R, bg.G, bg.B, mode) then
+            return true
+        end
+    end
+    return false
+end
+
+local function fxIsFlashName(name)
     if type(name) ~= "string" then
         return false
     end
     local lower = string.lower(name)
-    return string.find(lower, "smoke", 1, true) ~= nil or string.find(lower, "fog", 1, true) ~= nil
+    if string.find(lower, "flashlight", 1, true) ~= nil then
+        return false
+    end
+    return string.find(lower, "flash", 1, true) ~= nil
+        or string.find(lower, "blind", 1, true) ~= nil
+        or string.find(lower, "whiteout", 1, true) ~= nil
+        or string.find(lower, "whitescreen", 1, true) ~= nil
+        or string.find(lower, "white_screen", 1, true) ~= nil
+        or string.find(lower, "whiteoverlay", 1, true) ~= nil
+        or string.find(lower, "stun", 1, true) ~= nil
+        or string.find(lower, "concussion", 1, true) ~= nil
+        or string.find(lower, "dazzle", 1, true) ~= nil
+        or string.find(lower, "screenshot", 1, true) ~= nil
+end
+
+local function fxWordIn(lower, word)
+    local i = 1
+    while true do
+        local s = string.find(lower, word, i, true)
+        if s == nil then
+            return false
+        end
+        local before = s > 1 and string.sub(lower, s - 1, s - 1) or ""
+        local after = string.sub(lower, s + #word, s + #word)
+        local bAlpha = #before == 1 and string.match(before, "%a") ~= nil
+        local aAlpha = #after == 1 and string.match(after, "%a") ~= nil
+        if not bAlpha and not aAlpha then
+            return true
+        end
+        i = s + #word
+    end
+end
+
+local function fxIsSmokeName(name)
+    if type(name) ~= "string" then
+        return false
+    end
+    local lower = string.lower(name)
+    return string.find(lower, "smoke", 1, true) ~= nil
+        or string.find(lower, "fog", 1, true) ~= nil
+        or string.find(lower, "haze", 1, true) ~= nil
+        or fxWordIn(lower, "gas")
+        or fxWordIn(lower, "gray")
+        or fxWordIn(lower, "grey")
+end
+
+local function fxIsPostFxClass(cls)
+    return cls == "ColorCorrectionEffect" or cls == "BloomEffect"
+        or cls == "BlurEffect" or cls == "SunRaysEffect" or cls == "DepthOfFieldEffect"
+end
+
+local fxHiddenFlash = setmetatable({}, { __mode = "k" })
+local fxHiddenSmoke = setmetatable({}, { __mode = "k" })
+
+local function fxRestoreHidden(tbl)
+    for obj, saved in pairs(tbl) do
+        if saved.visible ~= nil then
+            pcall(function()
+                obj.Visible = saved.visible
+            end)
+        elseif saved.enabled ~= nil then
+            pcall(function()
+                obj.Enabled = saved.enabled
+            end)
+        elseif saved.transparency ~= nil then
+            pcall(function()
+                obj.Transparency = saved.transparency
+            end)
+        elseif saved.parent ~= nil and obj.Parent == nil then
+            pcall(function()
+                obj.Parent = saved.parent
+            end)
+        end
+    end
+    table.clear(tbl)
+end
+
+local function fxHideWith(obj, hidden)
+    if obj == nil then
+        return
+    end
+    local rec = hidden[obj]
+    if rec == nil then
+        rec = fxHiddenFlash[obj] or fxHiddenSmoke[obj]
+    end
+    if rec ~= nil then
+        if rec.visible ~= nil then
+            if obj.Visible ~= false then
+                pcall(function()
+                    obj.Visible = false
+                end)
+            end
+        elseif rec.enabled ~= nil then
+            if obj.Enabled ~= false then
+                pcall(function()
+                    obj.Enabled = false
+                end)
+            end
+        elseif rec.parent ~= nil then
+            if obj.Parent ~= nil then
+                pcall(function()
+                    obj.Parent = nil
+                end)
+            end
+        elseif rec.transparency ~= nil then
+            if obj.Transparency ~= 1 then
+                pcall(function()
+                    obj.Transparency = 1
+                end)
+            end
+        end
+        return
+    end
+    local cls = obj.ClassName
+    if cls == "ScreenGui" or cls == "BillboardGui" or cls == "SurfaceGui"
+        or fxIsPostFxClass(cls)
+        or cls == "ParticleEmitter" or cls == "Smoke" or cls == "Fire"
+        or cls == "Sparkles" or cls == "Trail" or cls == "Beam" then
+        local ok, cur = pcall(function()
+            return obj.Enabled
+        end)
+        if not ok or cur == nil then
+            return
+        end
+        if cur ~= false then
+            hidden[obj] = { enabled = cur }
+            pcall(function()
+                obj.Enabled = false
+            end)
+        end
+    elseif cls == "Folder" or cls == "Model" or cls == "Configuration" then
+        local parent = obj.Parent
+        if parent == nil then
+            return
+        end
+        hidden[obj] = { parent = parent }
+        pcall(function()
+            obj.Parent = nil
+        end)
+    elseif obj:IsA("BasePart") then
+        local ok, cur = pcall(function()
+            return obj.Transparency
+        end)
+        if not ok or cur == nil or cur >= 1 then
+            return
+        end
+        hidden[obj] = { transparency = cur }
+        pcall(function()
+            obj.Transparency = 1
+        end)
+    else
+        local ok, cur = pcall(function()
+            return obj.Visible
+        end)
+        if not ok or cur == nil or cur == false then
+            return
+        end
+        hidden[obj] = { visible = cur }
+        pcall(function()
+            obj.Visible = false
+        end)
+    end
+end
+
+local function fxGuiNameExcluded(lower)
+    return string.find(lower, "icon", 1, true) ~= nil
+        or string.find(lower, "avatar", 1, true) ~= nil
+        or string.find(lower, "slot", 1, true) ~= nil
+        or string.find(lower, "button", 1, true) ~= nil
+        or string.find(lower, "label", 1, true) ~= nil
+        or string.find(lower, "hud", 1, true) ~= nil
+        or string.find(lower, "inventory", 1, true) ~= nil
+        or string.find(lower, "grenade", 1, true) ~= nil
+        or string.find(lower, "weapon", 1, true) ~= nil
+        or string.find(lower, "killfeed", 1, true) ~= nil
+        or string.find(lower, "leaderboard", 1, true) ~= nil
+        or string.find(lower, "radar", 1, true) ~= nil
+        or string.find(lower, "vignette", 1, true) ~= nil
+        or string.find(lower, "pattern", 1, true) ~= nil
+        or string.find(lower, "glow", 1, true) ~= nil
+        or string.find(lower, "shadow", 1, true) ~= nil
+        or string.find(lower, "selected", 1, true) ~= nil
+        or string.find(lower, "progress", 1, true) ~= nil
+        or string.find(lower, "shine", 1, true) ~= nil
+        or string.find(lower, "rarity", 1, true) ~= nil
+        or string.find(lower, "stroke", 1, true) ~= nil
+        or string.find(lower, "outline", 1, true) ~= nil
+        or string.find(lower, "divider", 1, true) ~= nil
+        or string.find(lower, "background", 1, true) ~= nil
+        or string.find(lower, "template", 1, true) ~= nil
+        or string.find(lower, "slider", 1, true) ~= nil
+        or string.find(lower, "toggle", 1, true) ~= nil
+        or string.find(lower, "scroll", 1, true) ~= nil
+        or string.find(lower, "header", 1, true) ~= nil
+        or string.find(lower, "footer", 1, true) ~= nil
+        or string.find(lower, "badge", 1, true) ~= nil
+        or string.find(lower, "card", 1, true) ~= nil
+        or string.find(lower, "profile", 1, true) ~= nil
+        or string.find(lower, "menu", 1, true) ~= nil
+        or string.find(lower, "chat", 1, true) ~= nil
+        or string.find(lower, "crosshair", 1, true) ~= nil
+        or string.find(lower, "scope", 1, true) ~= nil
+        or string.find(lower, "endscreen", 1, true) ~= nil
+        or string.find(lower, "voice", 1, true) ~= nil
+        or string.find(lower, "mvp", 1, true) ~= nil
+end
+
+local function fxFlashGuiAllowed(obj, name)
+    local lower = string.lower(name)
+    if fxGuiNameExcluded(lower) then
+        return false
+    end
+    if obj:IsA("LayerCollector") then
+        return true
+    end
+    return fxIsFullscreen(obj)
+end
+
+local fxUiCandidates = setmetatable({}, { __mode = "k" })
+local fxPostCandidates = setmetatable({}, { __mode = "k" })
+local fxAtmoCandidates = setmetatable({}, { __mode = "k" })
+local fxNamedCandidates = setmetatable({}, { __mode = "k" })
+local fxButtonCache = setmetatable({}, { __mode = "k" })
+local fxScanned = setmetatable({}, { __mode = "k" })
+local fxConnections = {}
+local fxBulkScan = false
+
+local function fxInCameraViewModel(obj)
+    local cam = Workspace.CurrentCamera
+    if cam == nil or obj == nil then
+        return false
+    end
+    local cur = obj
+    local depth = 0
+    while cur ~= nil and cur ~= cam and depth < 10 do
+        local parent = cur.Parent
+        if parent == cam then
+            if cur.Name == "ViewmodelStash" then
+                return true
+            end
+            if cur.ClassName ~= "Model" then
+                return false
+            end
+            local ok, weapon = pcall(function()
+                return cur:FindFirstChild("Weapon")
+            end)
+            return ok and weapon ~= nil
+        end
+        cur = parent
+        depth = depth + 1
+    end
+    return false
+end
+
+local function fxClassify(obj)
+    if obj == nil then
+        return
+    end
+    local cls = obj.ClassName
+    if cls == "TextButton" or cls == "ImageButton" or cls == "TextBox" or cls == "TextLabel" then
+        local anc = obj.Parent
+        while anc ~= nil do
+            if fxButtonCache[anc] == false then
+                fxButtonCache[anc] = nil
+            end
+            anc = anc.Parent
+        end
+    end
+    if cls == "Atmosphere" then
+        fxAtmoCandidates[obj] = true
+    end
+    if fxIsPostFxClass(cls) then
+        fxPostCandidates[obj] = true
+    end
+    local nm = obj.Name
+    if (fxIsFlashName(nm) or fxIsSmokeName(nm)) and not fxInCameraViewModel(obj) then
+        fxNamedCandidates[obj] = true
+    end
+    if cls == "Frame" or cls == "CanvasGroup" or cls == "ImageLabel" then
+        if not fxBulkScan then
+            fxUiCandidates[obj] = true
+        else
+            local parent = obj.Parent
+            local lowerNm = type(nm) == "string" and string.lower(nm) or ""
+            if (fxIsFlashName(nm) or fxIsSmokeName(nm) or (parent ~= nil and parent:IsA("LayerCollector")))
+                and fxIsFullscreen(obj) then
+                fxUiCandidates[obj] = true
+            elseif not fxGuiNameExcluded(lowerNm)
+                and (fxOverlayLooksLike(obj, "flash") or fxOverlayLooksLike(obj, "smoke"))
+                and fxIsFullscreen(obj) then
+                fxUiCandidates[obj] = true
+            end
+        end
+    end
+end
+
+local function fxScanContainer(container)
+    if container == nil then
+        return
+    end
+    local ok, list = pcall(function()
+        return container:GetDescendants()
+    end)
+    if ok and list then
+        fxBulkScan = true
+        for i = 1, #list do
+            fxClassify(list[i])
+        end
+        fxBulkScan = false
+    end
+    local okConn, conn = pcall(function()
+        return container.DescendantAdded:Connect(function(obj)
+            fxBulkScan = false
+            fxClassify(obj)
+        end)
+    end)
+    if okConn and conn then
+        fxConnections[#fxConnections + 1] = conn
+    end
+end
+
+local function fxEnsureDiscovery()
+    local pg = fxGetPlayerGui()
+    if pg ~= nil and fxScanned[pg] == nil then
+        fxScanned[pg] = true
+        fxScanContainer(pg)
+    end
+    if fxScanned[Lighting] == nil then
+        fxScanned[Lighting] = true
+        fxScanContainer(Lighting)
+    end
+    local cam = Workspace.CurrentCamera
+    if cam ~= nil and fxScanned[cam] == nil then
+        fxScanned[cam] = true
+        fxScanContainer(cam)
+    end
+end
+
+local function fxHasContent(obj)
+    local cached = fxButtonCache[obj]
+    if cached ~= nil then
+        return cached
+    end
+    local has = false
+    local ok, list = pcall(function()
+        return obj:GetDescendants()
+    end)
+    if ok and list then
+        for i = 1, #list do
+            local item = list[i]
+            local cls = item.ClassName
+            if cls == "TextButton" or cls == "ImageButton" or cls == "TextBox" then
+                has = true
+                break
+            elseif cls == "TextLabel" then
+                local txt = item.Text
+                if type(txt) == "string" and txt ~= "" and item.Visible ~= false then
+                    has = true
+                    break
+                end
+            end
+        end
+    end
+    fxButtonCache[obj] = has
+    return has
+end
+
+CONFIG._smoke = {
+    folders = setmetatable({}, { __mode = "k" }),
+    emitters = setmetatable({}, { __mode = "k" }),
+    atmospheres = setmetatable({}, { __mode = "k" }),
+    postFx = setmetatable({}, { __mode = "k" }),
+    accum = 0,
+    world = {
+        debris = nil,
+        conn = nil,
+        smokeEmitters = setmetatable({}, { __mode = "k" }),
+        flashEmitters = setmetatable({}, { __mode = "k" }),
+    },
+}
+
+function CONFIG._smoke.isSmokeName(name)
+    return fxIsSmokeName(name)
+end
+
+function CONFIG._smoke.isPostFxClass(cls)
+    return fxIsPostFxClass(cls)
 end
 
 function CONFIG._smoke.disableEmitters(root)
@@ -2630,8 +3319,10 @@ function CONFIG._smoke.disableEmitters(root)
         local d = descendants[i]
         local cls = d.ClassName
         if cls == "ParticleEmitter" or cls == "Smoke" or cls == "Fire" or cls == "Sparkles" or cls == "Trail" or cls == "Beam" then
-            local cur = d.Enabled
-            if cur ~= nil then
+            local okE, cur = pcall(function()
+                return d.Enabled
+            end)
+            if okE and cur ~= nil then
                 if CONFIG._smoke.emitters[d] == nil then
                     CONFIG._smoke.emitters[d] = cur
                 end
@@ -2645,71 +3336,134 @@ function CONFIG._smoke.disableEmitters(root)
     end
 end
 
+function CONFIG._smoke.disableEnabled(obj)
+    local s = CONFIG._smoke
+    local ok, cur = pcall(function()
+        return obj.Enabled
+    end)
+    if not ok or cur == nil then
+        return
+    end
+    if s.emitters[obj] == nil then
+        s.emitters[obj] = cur
+    end
+    if cur ~= false then
+        pcall(function()
+            obj.Enabled = false
+        end)
+    end
+end
+
+function CONFIG._smoke.handleAtmosphere(obj)
+    local s = CONFIG._smoke
+    if s.atmospheres[obj] == nil then
+        s.atmospheres[obj] = {
+            density = obj.Density,
+            offset = obj.Offset,
+            color = obj.Color,
+            decay = obj.Decay,
+            glare = obj.Glare,
+            haze = obj.Haze,
+        }
+    end
+    if obj.Density ~= 0 then
+        pcall(function() obj.Density = 0 end)
+    end
+    if obj.Haze ~= 0 then
+        pcall(function() obj.Haze = 0 end)
+    end
+    if obj.Glare ~= 0 then
+        pcall(function() obj.Glare = 0 end)
+    end
+end
+
+function CONFIG._smoke.disablePost(obj)
+    local s = CONFIG._smoke
+    if s.postFx[obj] == nil then
+        local ok, enabled = pcall(function()
+            return obj.Enabled
+        end)
+        if not ok then
+            return
+        end
+        s.postFx[obj] = { enabled = enabled }
+    end
+    pcall(function()
+        if obj.Enabled ~= false then
+            obj.Enabled = false
+        end
+    end)
+end
+
+function CONFIG._smoke.smokeLikeCC(obj)
+    if obj == colorCorrection then
+        return false
+    end
+    if obj.Enabled ~= true then
+        return false
+    end
+    local sat = obj.Saturation
+    local bright = obj.Brightness
+    local contrast = obj.Contrast
+    if type(sat) ~= "number" then
+        sat = 0
+    end
+    if type(bright) ~= "number" then
+        bright = 0
+    end
+    if type(contrast) ~= "number" then
+        contrast = 0
+    end
+    if sat <= -0.25 then
+        return true
+    end
+    local tint = obj.TintColor
+    if tint ~= nil then
+        local maxc = math.max(tint.R, tint.G, tint.B)
+        local minc = math.min(tint.R, tint.G, tint.B)
+        if maxc - minc <= 0.16 and (bright <= -0.08 or contrast <= -0.12) then
+            return true
+        end
+    end
+    return false
+end
+
 function CONFIG._smoke.hide(item, parent)
-    if item == nil or CONFIG._smoke.folders[item] ~= nil then
+    local s = CONFIG._smoke
+    if item == nil then
         return
     end
     local target = parent or item.Parent
-    CONFIG._smoke.folders[item] = target
+    if target == nil then
+        return
+    end
+    if s.folders[item] ~= nil then
+        if item.Parent ~= nil then
+            s.folders[item] = target
+            pcall(function()
+                item.Parent = nil
+            end)
+        end
+        return
+    end
+    s.folders[item] = target
     pcall(function()
-        CONFIG._smoke.disableEmitters(item)
+        s.disableEmitters(item)
     end)
     local ok = pcall(function()
         item.Parent = nil
     end)
     if not ok then
-        CONFIG._smoke.folders[item] = nil
-    end
-end
-
-function CONFIG._smoke.applyAtmospheres()
-    local ok, children = pcall(function()
-        return Lighting:GetChildren()
-    end)
-    if not ok or not children then
-        return
-    end
-    for i = 1, #children do
-        local obj = children[i]
-        if obj.ClassName == "Atmosphere" then
-            if CONFIG._smoke.atmospheres[obj] == nil then
-                CONFIG._smoke.atmospheres[obj] = {
-                    density = obj.Density,
-                    offset = obj.Offset,
-                    color = obj.Color,
-                    decay = obj.Decay,
-                    glare = obj.Glare,
-                    haze = obj.Haze,
-                }
-            end
-            if obj.Density ~= 0 then
-                pcall(function() obj.Density = 0 end)
-            end
-            if obj.Haze ~= 0 then
-                pcall(function() obj.Haze = 0 end)
-            end
-            if obj.Glare ~= 0 then
-                pcall(function() obj.Glare = 0 end)
-            end
-        elseif obj ~= colorCorrection and CONFIG._smoke.isSmokeName(obj.Name) then
-            local cur = obj.Enabled
-            if cur ~= nil then
-                if CONFIG._smoke.emitters[obj] == nil then
-                    CONFIG._smoke.emitters[obj] = cur
-                end
-                if cur ~= false then
-                    pcall(function() obj.Enabled = false end)
-                end
-            end
-        end
+        s.folders[item] = nil
     end
 end
 
 function CONFIG._smoke.restore()
-    local folders = CONFIG._smoke.folders
+    local s = CONFIG._smoke
+    local folders = s.folders
     if next(folders) ~= nil then
         for item, parent in pairs(folders) do
-            if parent ~= nil then
+            if parent ~= nil and item.Parent == nil then
                 pcall(function()
                     item.Parent = parent
                 end)
@@ -2717,7 +3471,7 @@ function CONFIG._smoke.restore()
         end
         table.clear(folders)
     end
-    local emitters = CONFIG._smoke.emitters
+    local emitters = s.emitters
     if next(emitters) ~= nil then
         for obj, enabled in pairs(emitters) do
             if enabled ~= nil then
@@ -2728,7 +3482,7 @@ function CONFIG._smoke.restore()
         end
         table.clear(emitters)
     end
-    local atmospheres = CONFIG._smoke.atmospheres
+    local atmospheres = s.atmospheres
     if next(atmospheres) ~= nil then
         for obj, saved in pairs(atmospheres) do
             pcall(function()
@@ -2742,18 +3496,35 @@ function CONFIG._smoke.restore()
         end
         table.clear(atmospheres)
     end
+    local postFx = s.postFx
+    if next(postFx) ~= nil then
+        for obj, saved in pairs(postFx) do
+            if saved ~= nil then
+                pcall(function()
+                    obj.Enabled = saved.enabled
+                end)
+            end
+        end
+        table.clear(postFx)
+    end
+    s.accum = 0
 end
 
 function CONFIG._smoke.suppress()
+    local s = CONFIG._smoke
     local debris = Workspace:FindFirstChild("Debris")
     if debris then
-        local children = debris:GetChildren()
-        for i = 1, #children do
-            local item = children[i]
-            if item:IsA("Folder") and string.sub(item.Name, 1, 11) == "VoxelSmoke_" then
-                CONFIG._smoke.hide(item, debris)
-            elseif CONFIG._smoke.isSmokeName(item.Name) and (item:IsA("BasePart") or item:IsA("Folder") or item:IsA("Model")) then
-                CONFIG._smoke.hide(item, debris)
+        local okD, children = pcall(function()
+            return debris:GetChildren()
+        end)
+        if okD and children then
+            for i = 1, #children do
+                local item = children[i]
+                if item:IsA("Folder") and string.sub(item.Name, 1, 11) == "VoxelSmoke_" then
+                    s.hide(item, debris)
+                elseif fxIsSmokeName(item.Name) and (item:IsA("BasePart") or item:IsA("Folder") or item:IsA("Model")) then
+                    s.hide(item, debris)
+                end
             end
         end
     end
@@ -2765,54 +3536,1499 @@ function CONFIG._smoke.suppress()
             local item = topChildren[i]
             local nm = item.Name
             if type(nm) == "string" and (string.sub(nm, 1, 11) == "VoxelSmoke_" or string.sub(nm, 1, 10) == "VoxelSmoke") then
-                CONFIG._smoke.hide(item, Workspace)
+                s.hide(item, Workspace)
             end
         end
     end
-    local cam = Workspace.CurrentCamera
-    if cam then
-        local okC, camChildren = pcall(function()
-            return cam:GetChildren()
-        end)
-        if okC and camChildren then
-            for i = 1, #camChildren do
-                local item = camChildren[i]
-                if CONFIG._smoke.isSmokeName(item.Name) then
-                    pcall(function()
-                        CONFIG._smoke.disableEmitters(item)
-                    end)
+end
+
+function CONFIG._smoke.worldClassify(item, w)
+    if item == nil or w == nil then
+        return
+    end
+    local s = CONFIG._smoke
+    local cls = item.ClassName
+    local nm = item.Name
+    if type(nm) ~= "string" then
+        return
+    end
+    if cls == "ParticleEmitter" or cls == "Smoke" or cls == "Fire" or cls == "Sparkles" or cls == "Trail" or cls == "Beam" then
+        local nofog = CONFIG.util_nofog
+        local anti = CONFIG.util_antiflash
+        if nofog and s.isSmokeName(nm) then
+            w.smokeEmitters[item] = true
+        end
+        if anti then
+            local lower = string.lower(nm)
+            if string.find(lower, "flash", 1, true) ~= nil and string.find(lower, "flashlight", 1, true) == nil then
+                w.flashEmitters[item] = true
+            else
+                local anc = item.Parent
+                local depth = 0
+                while anc ~= nil and depth < 6 do
+                    local an = anc.Name
+                    if type(an) == "string" then
+                        local al = string.lower(an)
+                        if string.find(al, "flashbang", 1, true) ~= nil or string.find(al, "grenadebursts_flash", 1, true) ~= nil then
+                            w.flashEmitters[item] = true
+                            break
+                        end
+                    end
+                    anc = anc.Parent
+                    depth = depth + 1
                 end
             end
         end
+        return
     end
-    local pg = nil
-    local okPg, found = pcall(function()
-        return LocalPlayer:FindFirstChild("PlayerGui")
-    end)
-    if okPg and found then
-        pg = found
-    else
-        local okDirect, direct = pcall(function()
-            return LocalPlayer.PlayerGui
-        end)
-        if okDirect and direct then
-            pg = direct
+    if w.debris ~= nil and item.Parent == w.debris then
+        if cls == "Folder" or cls == "Model" or item:IsA("BasePart") then
+            local lower = string.lower(nm)
+            if CONFIG.util_nofog and (string.sub(lower, 1, 10) == "voxelsmoke" or s.isSmokeName(nm)) then
+                s.hide(item, w.debris)
+            end
         end
     end
-    if pg then
-        local okG, guiChildren = pcall(function()
-            return pg:GetChildren()
-        end)
-        if okG and guiChildren then
-            for i = 1, #guiChildren do
-                local item = guiChildren[i]
-                if CONFIG._smoke.isSmokeName(item.Name) then
-                    CONFIG._smoke.hide(item, pg)
+end
+
+function CONFIG._smoke.worldScan(debris, w)
+    if debris == nil or w == nil then
+        return
+    end
+    local s = CONFIG._smoke
+    local ok, children = pcall(function()
+        return debris:GetChildren()
+    end)
+    if not ok or not children then
+        return
+    end
+    for i = 1, #children do
+        local item = children[i]
+        local nm = item.Name
+        local cls = item.ClassName
+        local lower = type(nm) == "string" and string.lower(nm) or ""
+        s.worldClassify(item, w)
+        if (cls == "Folder" or cls == "Model") and s.folders[item] == nil then
+            local want = false
+            if CONFIG.util_nofog and (string.find(lower, "smoke", 1, true) ~= nil
+                or string.find(lower, "fog", 1, true) ~= nil
+                or string.find(lower, "haze", 1, true) ~= nil
+                or string.find(lower, "voxel", 1, true) ~= nil) then
+                want = true
+            elseif CONFIG.util_antiflash and (string.find(lower, "flash", 1, true) ~= nil
+                or string.find(lower, "grenadeburst", 1, true) ~= nil) then
+                want = true
+            end
+            if want then
+                local okD, list = pcall(function()
+                    return item:GetDescendants()
+                end)
+                if okD and list then
+                    for j = 1, #list do
+                        s.worldClassify(list[j], w)
+                    end
                 end
             end
         end
     end
 end
+
+function CONFIG._smoke.worldOnAdded(item)
+    local s = CONFIG._smoke
+    local w = s.world
+    if item == nil or w == nil then
+        return
+    end
+    local nofog = CONFIG.util_nofog
+    local anti = CONFIG.util_antiflash
+    if not nofog and not anti then
+        return
+    end
+    s.worldClassify(item, w)
+    if s.folders[item] ~= nil then
+        return
+    end
+    local cls = item.ClassName
+    if cls == "Folder" or cls == "Model" then
+        local nm = item.Name
+        if type(nm) == "string" then
+            local lower = string.lower(nm)
+            local want = false
+            if nofog and (string.find(lower, "smoke", 1, true) ~= nil
+                or string.find(lower, "fog", 1, true) ~= nil
+                or string.find(lower, "haze", 1, true) ~= nil
+                or string.find(lower, "voxel", 1, true) ~= nil) then
+                want = true
+            elseif anti and (string.find(lower, "flash", 1, true) ~= nil
+                or string.find(lower, "grenadeburst", 1, true) ~= nil) then
+                want = true
+            end
+            if want then
+                local ok, list = pcall(function()
+                    return item:GetDescendants()
+                end)
+                if ok and list then
+                    for i = 1, #list do
+                        s.worldClassify(list[i], w)
+                    end
+                end
+            end
+        end
+    end
+end
+
+function CONFIG._smoke.forceDisabled(set)
+    for obj in pairs(set) do
+        if obj.Parent == nil then
+            set[obj] = nil
+        elseif obj.Enabled ~= false then
+            obj.Enabled = false
+        end
+    end
+end
+
+function CONFIG._smoke.worldStep(nofog, anti)
+    local s = CONFIG._smoke
+    local w = s.world
+    if w == nil then
+        return
+    end
+    local debris = Workspace:FindFirstChild("Debris")
+    if debris ~= w.debris then
+        if w.conn ~= nil then
+            pcall(function()
+                w.conn:Disconnect()
+            end)
+            w.conn = nil
+        end
+        w.debris = debris
+        if debris ~= nil then
+            local ok, conn = pcall(function()
+                return debris.DescendantAdded:Connect(s.worldOnAdded)
+            end)
+            if ok and conn then
+                w.conn = conn
+            end
+            pcall(s.worldScan, debris, w)
+        end
+    end
+    if nofog then
+        for obj in pairs(w.smokeEmitters) do
+            if obj.Parent == nil then
+                w.smokeEmitters[obj] = nil
+            else
+                fxHideWith(obj, fxHiddenSmoke)
+            end
+        end
+    end
+    if anti then
+        for obj in pairs(w.flashEmitters) do
+            if obj.Parent == nil then
+                w.flashEmitters[obj] = nil
+            else
+                fxHideWith(obj, fxHiddenFlash)
+            end
+        end
+    end
+end
+
+function CONFIG._smoke.worldReset()
+    local w = CONFIG._smoke.world
+    if w == nil then
+        return
+    end
+    if w.conn ~= nil then
+        pcall(function()
+            w.conn:Disconnect()
+        end)
+        w.conn = nil
+    end
+    w.debris = nil
+    table.clear(w.smokeEmitters)
+    table.clear(w.flashEmitters)
+end
+
+local fxHiddenInSmoke = setmetatable({}, { __mode = "k" })
+local fxSmokePending = setmetatable({}, { __mode = "k" })
+local fxSmokeAnchorCache = {
+    anchor = nil,
+    scannedAt = -math.huge,
+    descendants = {},
+}
+local fxSmokeState = {
+    inside = false,
+    reason = "-",
+    lastSeen = -math.huge,
+    checkedAt = -math.huge,
+    scanAt = -math.huge,
+    baseline = setmetatable({}, { __mode = "k" }),
+    regions = setmetatable({}, { __mode = "k" }),
+    logged = setmetatable({}, { __mode = "k" }),
+}
+
+local FX_SMOKE_PAD = 8
+local FX_SMOKE_SKIP = {
+    "hud", "crosshair", "scope", "chat", "menu", "leaderboard", "scoreboard", "killfeed",
+    "inventory", "weapon", "radar", "endscreen", "voice", "button", "template", "loading",
+    "shop", "buy",
+}
+
+local function fxPath(obj)
+    local ok, p = pcall(function()
+        return obj:GetFullName()
+    end)
+    if ok and type(p) == "string" then
+        return p
+    end
+    return tostring(obj)
+end
+
+local function fxFmtColor(c)
+    if typeof(c) ~= "Color3" then
+        return "?"
+    end
+    return string.format("(%.2f,%.2f,%.2f)", c.R, c.G, c.B)
+end
+
+local function fxSmokeLog(obj, why)
+    if fxSmokeState.logged[obj] then
+        return
+    end
+    fxSmokeState.logged[obj] = true
+    print("[F Launcher RB][smoke] " .. why .. ": " .. fxPath(obj))
+end
+
+local function fxGrayish(c)
+    if typeof(c) ~= "Color3" then
+        return false
+    end
+    local mx = math.max(c.R, c.G, c.B)
+    local mn = math.min(c.R, c.G, c.B)
+    return mx - mn <= 0.22 and mx >= 0.12 and mx <= 0.93
+end
+
+local function fxSmokeNameSkip(lower)
+    for i = 1, #FX_SMOKE_SKIP do
+        if string.find(lower, FX_SMOKE_SKIP[i], 1, true) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function fxOverlayInvisible(obj)
+    local bt = obj.BackgroundTransparency
+    if type(bt) == "number" and bt < 0.9 then
+        return false
+    end
+    if obj.ClassName == "ImageLabel" then
+        local it = obj.ImageTransparency
+        if type(it) == "number" and it < 0.9 and obj.Image ~= "" then
+            return false
+        end
+    end
+    return true
+end
+
+local function fxSmokeRegion(item, now)
+    local reg = fxSmokeState.regions[item]
+    if reg and now - reg.at < 0.5 then
+        return reg
+    end
+    reg = reg or {}
+    reg.at = now
+    reg.valid = false
+    local function absorb(part)
+        local pos = part.Position
+        local sz = part.Size
+        local hx, hy, hz = sz.X * 0.5, sz.Y * 0.5, sz.Z * 0.5
+        if not reg.valid then
+            reg.valid = true
+            reg.minX, reg.minY, reg.minZ = pos.X - hx, pos.Y - hy, pos.Z - hz
+            reg.maxX, reg.maxY, reg.maxZ = pos.X + hx, pos.Y + hy, pos.Z + hz
+        else
+            if pos.X - hx < reg.minX then reg.minX = pos.X - hx end
+            if pos.Y - hy < reg.minY then reg.minY = pos.Y - hy end
+            if pos.Z - hz < reg.minZ then reg.minZ = pos.Z - hz end
+            if pos.X + hx > reg.maxX then reg.maxX = pos.X + hx end
+            if pos.Y + hy > reg.maxY then reg.maxY = pos.Y + hy end
+            if pos.Z + hz > reg.maxZ then reg.maxZ = pos.Z + hz end
+        end
+    end
+    if item:IsA("BasePart") then
+        absorb(item)
+    else
+        local ok, children = pcall(item.GetChildren, item)
+        if ok and children then
+            for i = 1, #children do
+                if children[i]:IsA("BasePart") then
+                    absorb(children[i])
+                end
+            end
+        end
+        if not reg.valid then
+            local okD, list = pcall(item.GetDescendants, item)
+            if okD and list then
+                for i = 1, #list do
+                    if list[i]:IsA("BasePart") then
+                        absorb(list[i])
+                    end
+                end
+            end
+        end
+    end
+    fxSmokeState.regions[item] = reg
+    return reg
+end
+
+local function fxSmokeAttr()
+    local holders = { LocalPlayer, getPlayerCharacter(LocalPlayer) }
+    for i = 1, 2 do
+        local h = holders[i]
+        if h then
+            local ok, attrs = pcall(h.GetAttributes, h)
+            if ok and type(attrs) == "table" then
+                for k, v in pairs(attrs) do
+                    if type(k) == "string" and string.find(string.lower(k), "smoke", 1, true) ~= nil
+                        and (v == true or (type(v) == "number" and v > 0)) then
+                        return "attr:" .. k
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function fxComputeInside(now)
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local cp = cam.CFrame.Position
+        local smokeAnchor = cam:FindFirstChild("SmokeFogAnchor")
+        if smokeAnchor ~= nil then
+            return "camera:SmokeFogAnchor"
+        end
+        for item in pairs(CONFIG._smoke.folders) do
+            local nm = item.Name
+            if type(nm) == "string" and (string.sub(string.lower(nm), 1, 10) == "voxelsmoke" or fxIsSmokeName(nm)) then
+                local reg = fxSmokeRegion(item, now)
+                if reg.valid
+                    and cp.X >= reg.minX - FX_SMOKE_PAD and cp.X <= reg.maxX + FX_SMOKE_PAD
+                    and cp.Y >= reg.minY - FX_SMOKE_PAD and cp.Y <= reg.maxY + FX_SMOKE_PAD
+                    and cp.Z >= reg.minZ - FX_SMOKE_PAD and cp.Z <= reg.maxZ + FX_SMOKE_PAD then
+                    return "region:" .. nm
+                end
+            end
+        end
+    end
+    return fxSmokeAttr()
+end
+
+local function fxSmokeScanOverlays()
+    for obj in pairs(fxUiCandidates) do
+        local cls = obj.ClassName
+        if (cls == "Frame" or cls == "CanvasGroup" or cls == "ImageLabel")
+            and obj.Parent ~= nil
+            and obj.Visible == true
+            and fxHiddenInSmoke[obj] == nil and fxHiddenFlash[obj] == nil and fxHiddenSmoke[obj] == nil
+            and fxIsFullscreen(obj) then
+            local lower = string.lower(obj.Name)
+            if not fxSmokeNameSkip(lower) then
+                local hit = false
+                local bt = obj.BackgroundTransparency
+                if type(bt) == "number" and bt < 0.9 and fxGrayish(obj.BackgroundColor3) then
+                    hit = true
+                end
+                if not hit and cls == "ImageLabel" then
+                    local it = obj.ImageTransparency
+                    if type(it) == "number" and it < 0.9 and obj.Image ~= "" and fxGrayish(obj.ImageColor3) then
+                        hit = true
+                    end
+                end
+                if hit and not fxHasContent(obj) then
+                    local sg = obj:FindFirstAncestorWhichIsA("ScreenGui")
+                    if sg == nil or sg.Enabled then
+                        fxSmokePending[obj] = nil
+                        fxHideWith(obj, fxHiddenInSmoke)
+                        fxSmokeLog(obj, "overlay")
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function fxSmokeLeave(now)
+    for obj, rec in pairs(fxHiddenInSmoke) do
+        if rec.visible ~= nil and obj.Parent ~= nil then
+            fxSmokePending[obj] = { visible = rec.visible, deadline = now + 3 }
+        end
+    end
+    table.clear(fxHiddenInSmoke)
+end
+
+local function fxSmokePendingStep(now)
+    for obj, p in pairs(fxSmokePending) do
+        if obj.Parent == nil then
+            fxSmokePending[obj] = nil
+        elseif fxOverlayInvisible(obj) then
+            pcall(function()
+                obj.Visible = p.visible
+            end)
+            fxSmokePending[obj] = nil
+        elseif now > p.deadline then
+            fxSmokePending[obj] = nil
+        end
+    end
+end
+
+local function fxSmokeReset()
+    local st = fxSmokeState
+    st.inside = false
+    st.reason = "-"
+    if next(fxHiddenInSmoke) ~= nil then
+        fxRestoreHidden(fxHiddenInSmoke)
+    end
+    for obj, p in pairs(fxSmokePending) do
+        if obj.Parent ~= nil and fxOverlayInvisible(obj) then
+            pcall(function()
+                obj.Visible = p.visible
+            end)
+        end
+    end
+    table.clear(fxSmokePending)
+end
+
+local FX_SMOKE_POST = {
+    ColorCorrectionEffect = true,
+    BlurEffect = true,
+    DepthOfFieldEffect = true,
+    BloomEffect = true,
+}
+
+local function fxSmokeStep(nofog, now)
+    local st = fxSmokeState
+    if not nofog then
+        if st.inside or next(fxHiddenInSmoke) ~= nil or next(fxSmokePending) ~= nil then
+            fxSmokeReset()
+        end
+        return
+    end
+    if next(fxSmokePending) ~= nil then
+        fxSmokePendingStep(now)
+    end
+    if now - st.checkedAt >= 0.1 then
+        st.checkedAt = now
+        local reason = fxComputeInside(now)
+        if reason then
+            if not st.inside then
+                st.inside = true
+                table.clear(st.baseline)
+                for obj in pairs(fxPostCandidates) do
+                    if obj.Parent ~= nil and obj.Enabled == true then
+                        st.baseline[obj] = true
+                    end
+                end
+                print("[F Launcher RB][smoke] внутри дыма (" .. reason .. ")")
+            end
+            st.reason = reason
+            st.lastSeen = now
+        elseif st.inside and now - st.lastSeen > 0.6 then
+            st.inside = false
+            st.reason = "-"
+            fxSmokeLeave(now)
+            print("[F Launcher RB][smoke] вышел из дыма")
+        end
+    end
+    if not st.inside then
+        return
+    end
+
+    for obj in pairs(fxHiddenInSmoke) do
+        if obj.Parent == nil then
+            fxHiddenInSmoke[obj] = nil
+        else
+            fxHideWith(obj, fxHiddenInSmoke)
+        end
+    end
+
+    for obj in pairs(fxPostCandidates) do
+        if obj.Parent ~= nil and obj ~= colorCorrection
+            and FX_SMOKE_POST[obj.ClassName]
+            and st.baseline[obj] == nil
+            and fxHiddenInSmoke[obj] == nil
+            and obj.Enabled == true then
+            fxHideWith(obj, fxHiddenInSmoke)
+            fxSmokeLog(obj, "post-fx")
+        end
+    end
+
+    if now - st.scanAt >= 0.2 then
+        st.scanAt = now
+        local localChar = getPlayerCharacter(LocalPlayer)
+        if localChar and not isPlayerDead(LocalPlayer, localChar) then
+            fxSmokeScanOverlays()
+        end
+    end
+end
+
+local function fxSmokeCleanup()
+    fxSmokeReset()
+    table.clear(fxSmokeState.baseline)
+    table.clear(fxSmokeState.regions)
+    table.clear(fxSmokeState.logged)
+    fxSmokeAnchorCache.anchor = nil
+    fxSmokeAnchorCache.scannedAt = -math.huge
+    table.clear(fxSmokeAnchorCache.descendants)
+end
+        
+local function fxDump()
+    local out = {}
+    local function add(line)
+        out[#out + 1] = line
+    end
+    local function safe(label, fn)
+        local ok, err = pcall(fn)
+        if not ok then
+            add("!! " .. label .. ": " .. tostring(err))
+        end
+    end
+    local cam = Workspace.CurrentCamera
+    local st = fxSmokeState
+    add("=== F Launcher RB smoke dump ===")
+    add(string.format("nofog=%s antiflash=%s inSmoke=%s reason=%s",
+        tostring(CONFIG.util_nofog), tostring(CONFIG.util_antiflash), tostring(st.inside), tostring(st.reason)))
+    if cam then
+        local p = cam.CFrame.Position
+        add(string.format("camera pos=(%.1f, %.1f, %.1f) fov=%.1f", p.X, p.Y, p.Z, cam.FieldOfView))
+    end
+
+    safe("lighting", function()
+        add(string.format("Lighting: fog %s..%s col=%s bright=%s exposure=%s ambient=%s outdoor=%s clock=%s",
+            tostring(Lighting.FogStart), tostring(Lighting.FogEnd), fxFmtColor(Lighting.FogColor),
+            tostring(Lighting.Brightness), tostring(Lighting.ExposureCompensation),
+            fxFmtColor(Lighting.Ambient), fxFmtColor(Lighting.OutdoorAmbient), tostring(Lighting.ClockTime)))
+    end)
+
+    safe("post-fx", function()
+        add("-- post-fx")
+        for obj in pairs(fxPostCandidates) do
+            if obj.Parent ~= nil then
+                local cls = obj.ClassName
+                local d = ""
+                if cls == "ColorCorrectionEffect" then
+                    d = string.format("sat=%.2f bri=%.2f con=%.2f tint=%s", obj.Saturation, obj.Brightness, obj.Contrast, fxFmtColor(obj.TintColor))
+                elseif cls == "BlurEffect" then
+                    d = "size=" .. tostring(obj.Size)
+                elseif cls == "BloomEffect" or cls == "SunRaysEffect" then
+                    d = "intensity=" .. tostring(obj.Intensity)
+                elseif cls == "DepthOfFieldEffect" then
+                    d = "far=" .. tostring(obj.FarIntensity)
+                end
+                local tag = ""
+                if fxHiddenInSmoke[obj] ~= nil then
+                    tag = " [hidden-in-smoke]"
+                elseif st.baseline[obj] then
+                    tag = " [baseline]"
+                end
+                add(string.format("%s enabled=%s %s%s  %s", cls, tostring(obj.Enabled), d, tag, fxPath(obj)))
+            end
+        end
+    end)
+
+    safe("atmosphere", function()
+        add("-- atmosphere")
+        for obj in pairs(fxAtmoCandidates) do
+            if obj.Parent ~= nil then
+                add(string.format("Atmosphere density=%.2f haze=%.2f glare=%.2f offset=%.2f col=%s  %s",
+                    obj.Density, obj.Haze, obj.Glare, obj.Offset, fxFmtColor(obj.Color), fxPath(obj)))
+            end
+        end
+    end)
+
+    safe("hidden", function()
+        add("-- hidden by nofog (folders)")
+        for item in pairs(CONFIG._smoke.folders) do
+            local reg = fxSmokeRegion(item, os.clock())
+            if reg.valid then
+                add(string.format("%s %s  box=(%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f)", item.ClassName, tostring(item.Name),
+                    reg.minX, reg.minY, reg.minZ, reg.maxX, reg.maxY, reg.maxZ))
+            else
+                add(string.format("%s %s  (empty)", item.ClassName, tostring(item.Name)))
+            end
+        end
+    end)
+
+    safe("gui", function()
+        add("-- gui: visible fullscreen-ish objects (>=60% screen)")
+        local pg = fxGetPlayerGui()
+        if pg then
+            local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+            local list = pg:GetDescendants()
+            local shown = 0
+            for i = 1, #list do
+                local obj = list[i]
+                if obj:IsA("GuiObject") and obj.Visible then
+                    local a = obj.AbsoluteSize
+                    if a.X >= vp.X * 0.6 and a.Y >= vp.Y * 0.6 then
+                        local extra = ""
+                        if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+                            extra = string.format(" img=%s imgT=%.2f imgC=%s", tostring(obj.Image), obj.ImageTransparency, fxFmtColor(obj.ImageColor3))
+                        end
+                        local tag = fxHiddenInSmoke[obj] ~= nil and " [hidden-in-smoke]" or ""
+                        add(string.format("%s bgT=%.2f bg=%s%s%s  %s", obj.ClassName, obj.BackgroundTransparency,
+                            fxFmtColor(obj.BackgroundColor3), extra, tag, fxPath(obj)))
+                        shown = shown + 1
+                        if shown >= 60 then
+                            break
+                        end
+                    end
+                end
+            end
+            add("-- enabled ScreenGuis")
+            local kids = pg:GetChildren()
+            for i = 1, #kids do
+                if kids[i]:IsA("ScreenGui") and kids[i].Enabled then
+                    add("ScreenGui " .. tostring(kids[i].Name))
+                end
+            end
+        end
+    end)
+
+    safe("camera", function()
+        if not cam then
+            return
+        end
+        add("-- camera children")
+        local kids = cam:GetChildren()
+        for i = 1, math.min(#kids, 30) do
+            local child = kids[i]
+            add(child.ClassName .. " " .. tostring(child.Name))
+            if child.Name == "SmokeFogAnchor" then
+                local hiddenTag = fxHiddenSmoke[child] ~= nil and " [hidden]" or ""
+                if child:IsA("BasePart") then
+                    add(string.format("  SmokeFogAnchor transparency=%.2f localTransparency=%.2f size=(%.1f,%.1f,%.1f) pos=(%.1f,%.1f,%.1f)%s",
+                        child.Transparency, child.LocalTransparencyModifier,
+                        child.Size.X, child.Size.Y, child.Size.Z,
+                        child.Position.X, child.Position.Y, child.Position.Z, hiddenTag))
+                else
+                    add("  SmokeFogAnchor class=" .. child.ClassName .. hiddenTag)
+                end
+                local okDesc, desc = pcall(child.GetDescendants, child)
+                if okDesc and desc then
+                    for j = 1, math.min(#desc, 30) do
+                        local effect = desc[j]
+                        local detail = effect.ClassName .. " " .. fxPath(effect)
+                        if effect:IsA("PostEffect") then
+                            detail = detail .. " enabled=" .. tostring(effect.Enabled)
+                        elseif effect:IsA("ParticleEmitter") or effect:IsA("Trail") or effect:IsA("Beam") then
+                            detail = detail .. " enabled=" .. tostring(effect.Enabled)
+                        elseif effect:IsA("BasePart") then
+                            detail = detail .. string.format(" transparency=%.2f localTransparency=%.2f",
+                                effect.Transparency, effect.LocalTransparencyModifier)
+                        end
+                        if fxHiddenSmoke[effect] ~= nil then
+                            detail = detail .. " [hidden]"
+                        end
+                        add("  " .. detail)
+                    end
+                end
+            end
+        end
+        add("-- non-collide visible parts within 12 studs of camera")
+        local parts = Workspace:GetPartBoundsInRadius(cam.CFrame.Position, 12, OverlapParams.new())
+        local n = 0
+        for i = 1, #parts do
+            local p = parts[i]
+            if p.Transparency < 0.95 and not p.CanCollide then
+                add(string.format("%s size=(%.1f,%.1f,%.1f) tr=%.2f col=%s  %s", p.ClassName,
+                    p.Size.X, p.Size.Y, p.Size.Z, p.Transparency, fxFmtColor(p.Color), fxPath(p)))
+                n = n + 1
+                if n >= 30 then
+                    break
+                end
+            end
+        end
+    end)
+
+    safe("attributes", function()
+        add("-- attributes containing 'smoke'")
+        local holders = { LocalPlayer, getPlayerCharacter(LocalPlayer), Workspace }
+        for i = 1, 3 do
+            local h = holders[i]
+            if h then
+                for k, v in pairs(h:GetAttributes()) do
+                    if type(k) == "string" and string.find(string.lower(k), "smoke", 1, true) ~= nil then
+                        add(fxPath(h) .. "  " .. k .. " = " .. tostring(v))
+                    end
+                end
+            end
+        end
+    end)
+
+    local text = table.concat(out, "\n")
+    for i = 1, #out do
+        print(out[i])
+    end
+    pcall(function()
+        if type(writefile) == "function" then
+            writefile("FLauncherRB_smoke_dump.txt", text)
+        end
+    end)
+    pcall(function()
+        if type(setclipboard) == "function" then
+            setclipboard(text)
+        end
+    end)
+    return text
+end
+
+local function fxStep(now)
+    fxEnsureDiscovery()
+    local anti = CONFIG.util_antiflash
+    local nofog = CONFIG.util_nofog
+    if not anti and next(fxHiddenFlash) ~= nil then
+        fxRestoreHidden(fxHiddenFlash)
+    end
+    if not nofog and next(fxHiddenSmoke) ~= nil then
+        fxRestoreHidden(fxHiddenSmoke)
+    end
+    if not anti and not nofog then
+        return
+    end
+    local u = CONFIG._u
+    local s = CONFIG._smoke
+    s.worldStep(nofog, anti)
+    if anti and u then
+        if u.flashMarked == nil then
+            u.flashMarked = setmetatable({}, { __mode = "k" })
+        end
+        u.flashActive = true
+    end
+    local marked = u and u.flashMarked
+    for obj in pairs(fxNamedCandidates) do
+        if obj.Parent == nil then
+            if s.folders[obj] == nil and fxHiddenFlash[obj] == nil and fxHiddenSmoke[obj] == nil then
+                fxNamedCandidates[obj] = nil
+            end
+        else
+            local nm = obj.Name
+            if anti and fxIsFlashName(nm) then
+                if obj:IsA("GuiObject") then
+                    if fxFlashGuiAllowed(obj, nm) and not fxHasContent(obj) then
+                        fxHideWith(obj, fxHiddenFlash)
+                    end
+                elseif obj:IsA("LayerCollector") then
+                    if fxFlashGuiAllowed(obj, nm) and not fxHasContent(obj) then
+                        fxHideWith(obj, fxHiddenFlash)
+                    end
+                else
+                    fxHideWith(obj, fxHiddenFlash)
+                end
+            elseif nofog and fxIsSmokeName(nm) then
+                local cls = obj.ClassName
+                if fxIsPostFxClass(cls) then
+                    s.disablePost(obj)
+                elseif cls == "Atmosphere" then
+                    s.handleAtmosphere(obj)
+                elseif obj:IsA("GuiObject") or obj:IsA("LayerCollector") then
+                    if not fxGuiNameExcluded(string.lower(nm))
+                        and (obj:IsA("LayerCollector") or fxIsFullscreen(obj))
+                        and not fxHasContent(obj) then
+                        fxHideWith(obj, fxHiddenSmoke)
+                    end
+                elseif obj:IsA("BasePart") then
+                    fxHideWith(obj, fxHiddenSmoke)
+                else
+                    s.disableEnabled(obj)
+                end
+            end
+        end
+    end
+    if nofog then
+        local cam = Workspace.CurrentCamera
+        local anchor = cam and cam:FindFirstChild("SmokeFogAnchor")
+        if anchor then
+            local cache = fxSmokeAnchorCache
+            if cache.anchor ~= anchor or now - cache.scannedAt >= 0.5 then
+                cache.anchor = anchor
+                cache.scannedAt = now
+                table.clear(cache.descendants)
+                local ok, descendants = pcall(anchor.GetDescendants, anchor)
+                if ok and descendants then
+                    for i = 1, #descendants do
+                        cache.descendants[i] = descendants[i]
+                    end
+                end
+            end
+            fxHideWith(anchor, fxHiddenSmoke)
+            for i = 1, #cache.descendants do
+                local obj = cache.descendants[i]
+                if obj.Parent ~= nil and (obj:IsA("LayerCollector") or obj:IsA("GuiObject")) then
+                    fxHideWith(obj, fxHiddenSmoke)
+                end
+            end
+        elseif fxSmokeAnchorCache.anchor ~= nil then
+            fxSmokeAnchorCache.anchor = nil
+            fxSmokeAnchorCache.scannedAt = -math.huge
+            table.clear(fxSmokeAnchorCache.descendants)
+        end
+    end
+    for obj in pairs(fxPostCandidates) do
+        if obj.Parent == nil then
+            fxPostCandidates[obj] = nil
+        elseif obj ~= colorCorrection then
+            local cls = obj.ClassName
+            if anti and marked and cls == "ColorCorrectionEffect" then
+                local bright = obj.Brightness
+                if type(bright) ~= "number" then
+                    bright = 0
+                end
+                local tint = obj.TintColor
+                local white = tint ~= nil and tint.R >= 0.78 and tint.G >= 0.78 and tint.B >= 0.78
+                local flashLike = bright >= 0.5 or (white and bright >= 0.12)
+                local enabled = obj.Enabled == true
+                local mark = marked[obj]
+                if mark ~= nil then
+                    if flashLike then
+                        if enabled then
+                            pcall(function()
+                                obj.Enabled = false
+                            end)
+                        end
+                    elseif not enabled then
+                        marked[obj] = nil
+                        pcall(function()
+                            obj.Enabled = mark.enabled ~= false
+                        end)
+                    else
+                        marked[obj] = nil
+                    end
+                elseif enabled and flashLike then
+                    marked[obj] = { enabled = true }
+                    pcall(function()
+                        obj.Enabled = false
+                    end)
+                end
+            end
+            if nofog then
+                if cls == "ColorCorrectionEffect" then
+                    if s.smokeLikeCC(obj) then
+                        s.disablePost(obj)
+                    end
+                elseif fxIsSmokeName(obj.Name) then
+                    s.disablePost(obj)
+                end
+            end
+        end
+    end
+    for obj in pairs(fxAtmoCandidates) do
+        if obj.Parent == nil then
+            fxAtmoCandidates[obj] = nil
+        elseif nofog and (obj.Density ~= 0 or obj.Haze ~= 0 or obj.Glare ~= 0) then
+            s.handleAtmosphere(obj)
+        end
+    end
+    for obj in pairs(fxUiCandidates) do
+        if obj.Parent == nil then
+            fxUiCandidates[obj] = nil
+        elseif obj.Visible == true and fxIsFullscreen(obj) and not fxHasContent(obj) then
+            local nm = obj.Name
+            if type(nm) ~= "string" or not fxGuiNameExcluded(string.lower(nm)) then
+                if anti and fxOverlayLooksLike(obj, "flash") then
+                    fxHideWith(obj, fxHiddenFlash)
+                elseif nofog and fxOverlayLooksLike(obj, "smoke") then
+                    fxHideWith(obj, fxHiddenSmoke)
+                end
+            end
+        end
+    end
+end
+
+local function fxCleanup()
+    fxRestoreHidden(fxHiddenFlash)
+    fxRestoreHidden(fxHiddenSmoke)
+    fxPgCached = nil
+    for i = 1, #fxConnections do
+        pcall(function()
+            fxConnections[i]:Disconnect()
+        end)
+    end
+    table.clear(fxConnections)
+    table.clear(fxScanned)
+    table.clear(fxUiCandidates)
+    table.clear(fxPostCandidates)
+    table.clear(fxAtmoCandidates)
+    table.clear(fxNamedCandidates)
+    table.clear(fxButtonCache)
+    if CONFIG._smoke and CONFIG._smoke.worldReset then
+        pcall(CONFIG._smoke.worldReset)
+    end
+end
+
+return {
+    step = function(now)
+        fxStep(now)
+        fxSmokeStep(CONFIG.util_nofog, now)
+    end,
+    cleanup = function()
+        fxCleanup()
+        fxSmokeCleanup()
+    end,
+    dump = fxDump,
+}
+end)()
+
+CONFIG._skin = (function()
+    local PRESETS = {
+        { name = "Карамбит", folder = "Karambit", z = 1.5 },
+        { name = "Бабочка", folder = "Butterfly Knife", z = 1.5 },
+        { name = "Стилет", folder = "Stiletto Knife", z = 1.25 },
+        { name = "Скелет", folder = "Skeleton Knife", z = 1.25 },
+        { name = "Гат", folder = "Gut Knife", z = 0.5 },
+        { name = "Флип", folder = "Flip Knife", z = 1.25 },
+        { name = "Кукри", folder = "Kukri Knife", z = 1.25 },
+        { name = "Талон", folder = "Talon Knife", z = 1.25 },
+        { name = "Наваха", folder = "Navaja Knife", z = 1.25 },
+        { name = "Номад", folder = "Nomad Knife", z = 1.25 },
+        { name = "Выживание", folder = "Survival Knife", z = 1.25 },
+        { name = "M9", folder = "M9 Bayonet", z = 1.0 },
+    }
+    local KNIFE_NAMES = {
+        ["Knife"] = true, ["T Knife"] = true, ["CT Knife"] = true,
+        ["Karambit"] = true, ["Butterfly Knife"] = true, ["Stiletto Knife"] = true,
+        ["Skeleton Knife"] = true, ["Gut Knife"] = true, ["Flip Knife"] = true,
+        ["Kukri Knife"] = true, ["Survival Knife"] = true, ["Navaja Knife"] = true,
+        ["Talon Knife"] = true, ["Nomad Knife"] = true, ["M9 Bayonet"] = true,
+    }
+    local names = {}
+    for i = 1, #PRESETS do
+        names[i] = PRESETS[i].name
+    end
+    local S = {
+        vm = nil, root = nil, orig = nil, target = nil,
+        animator = nil, origAnimator = nil, tracks = {}, idle = nil, seen = {},
+        hidden = {}, hiddenSet = {}, hiddenN = 0, rescanAt = 0, hideOrigArms = false,
+        syncMatched = false, inputConn = nil, lastAttack = 0,
+        failAt = -math.huge, why = "ожидание", lastLog = nil,
+        label = nil, labelAt = -math.huge,
+    }
+    local function norm(value)
+        return string.lower(tostring(value)):gsub("[^%w]", "")
+    end
+    local function log(message)
+        if S.lastLog ~= message then
+            S.lastLog = message
+            print("[F Launcher RB][skin] " .. message)
+        end
+    end
+    local function currentPreset()
+        local index = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5), 1, #PRESETS)
+        return PRESETS[index]
+    end
+    local function getAssets(folderName)
+        local assets = game:GetService("ReplicatedStorage"):FindFirstChild("Assets")
+        local weapons = assets and assets:FindFirstChild("Weapons")
+        local folder = weapons and weapons:FindFirstChild(folderName)
+        if not folder then
+            return nil, nil, "нет папки Assets/Weapons/" .. folderName
+        end
+        local template = folder:FindFirstChild("Camera") or folder:FindFirstChild("Model Camera")
+        if not template then
+            for _, child in ipairs(folder:GetChildren()) do
+                if child:IsA("Model") and child:FindFirstChild("Weapon")
+                    and child:FindFirstChild("ViewmodelLight", true) then
+                    template = child
+                    break
+                end
+            end
+        end
+        if not template then
+            return nil, nil, "нет модели Camera в " .. folderName
+        end
+        local animRoot = assets:FindFirstChild("WeaponAnimations")
+        local animSet = animRoot and animRoot:FindFirstChild(folderName)
+        return template, animSet and (animSet:FindFirstChild("CameraAnimations") or animSet), nil
+    end
+    local function cleanPart(part)
+        pcall(function()
+            part.CanCollide = false
+            part.CanTouch = false
+            part.CanQuery = false
+            part.CastShadow = false
+            part.Massless = true
+            part.Anchored = false
+        end)
+    end
+    local function stripExternalJoints(root)
+        local function inside(part)
+            return part == nil or part == root or part:IsDescendantOf(root)
+        end
+        for _, joint in ipairs(root:GetDescendants()) do
+            if joint:IsA("JointInstance") or joint:IsA("WeldConstraint") then
+                if not (inside(joint.Part0) and inside(joint.Part1)) then
+                    joint:Destroy()
+                end
+            end
+        end
+    end
+    local function loadTracks(animator, animFolder)
+        local tracks, idle = {}, nil
+        if animFolder then
+            for _, animation in ipairs(animFolder:GetChildren()) do
+                if animation:IsA("Animation") then
+                    local ok, track = pcall(animator.LoadAnimation, animator, animation)
+                    if ok and track then
+                        local entry = { name = animation.Name, norm = norm(animation.Name), track = track }
+                        tracks[#tracks + 1] = entry
+                        if entry.norm == "idle" then
+                            idle = entry
+                            track.Looped = true
+                            track.Priority = Enum.AnimationPriority.Idle
+                        else
+                            track.Priority = Enum.AnimationPriority.Action
+                        end
+                    end
+                end
+            end
+        end
+        return tracks, idle
+    end
+    local function getAnimator(root)
+        local animator = root:FindFirstChildWhichIsA("Animator", true)
+        if animator then
+            return animator
+        end
+        local controller = root:FindFirstChildWhichIsA("AnimationController", true)
+        if not controller then
+            controller = Instance.new("AnimationController")
+            controller.Parent = root
+        end
+        animator = Instance.new("Animator")
+        animator.Parent = controller
+        return animator
+    end
+    local function buildAnimator(vm, animFolder)
+        local animator = getAnimator(vm)
+        local tracks, idle = loadTracks(animator, animFolder)
+        return animator, tracks, idle
+    end
+    local function graftArms(orig, vm)
+        local count = 0
+        for _, side in ipairs({ "Left Arm", "Right Arm" }) do
+            local oldArm = orig:FindFirstChild(side, true)
+            local newArm = vm:FindFirstChild(side, true)
+            if oldArm and newArm and oldArm:IsA("BasePart") and newArm:IsA("BasePart") then
+                local sources = {}
+                for _, child in ipairs(oldArm:GetChildren()) do
+                    if child:IsA("BasePart") and child.Name ~= "ViewmodelLight" then
+                        sources[#sources + 1] = child
+                    end
+                end
+                if #sources > 0 then
+                    for _, child in ipairs(newArm:GetChildren()) do
+                        if child:IsA("BasePart") and (child.Name == "Glove" or child.Name == "Sleeve") then
+                            child:Destroy()
+                        end
+                    end
+                end
+                for _, source in ipairs(sources) do
+                    local ok = pcall(function()
+                        local clone = source:Clone()
+                        stripExternalJoints(clone)
+                        cleanPart(clone)
+                        for _, part in ipairs(clone:GetDescendants()) do
+                            if part:IsA("BasePart") then
+                                cleanPart(part)
+                            end
+                        end
+                        local joint = Instance.new("Motor6D")
+                        joint.Name = "FLSkinGraft"
+                        joint.Part0 = newArm
+                        joint.Part1 = clone
+                        joint.C0 = oldArm.CFrame:Inverse() * source.CFrame
+                        clone.Parent = newArm
+                        joint.Parent = newArm
+                    end)
+                    if ok then
+                        count = count + 1
+                    end
+                end
+            end
+        end
+        return count
+    end
+    local function attachDefaultGloves(vm)
+        local count = 0
+        pcall(function()
+            local assets = game:GetService("ReplicatedStorage"):FindFirstChild("Assets")
+            local weapons = assets and assets:FindFirstChild("Weapons")
+            if not weapons then
+                return
+            end
+            local char = getPlayerCharacter(LocalPlayer)
+            local isT = char and char.Parent and char.Parent.Name == "Terrorists"
+            local gloves = weapons:FindFirstChild(isT and "T Glove" or "CT Glove")
+            local sleevesRoot = assets:FindFirstChild("Sleeves")
+            local sleeves = not isT and sleevesRoot and sleevesRoot:FindFirstChild("IDF")
+            for _, side in ipairs({ "Left Arm", "Right Arm" }) do
+                local arm = vm:FindFirstChild(side, true)
+                local function attach(src, name, offset)
+                    local part = src and src:FindFirstChild(side)
+                    if not (arm and arm:IsA("BasePart") and part and part:IsA("BasePart")) then
+                        return
+                    end
+                    local clone = part:Clone()
+                    cleanPart(clone)
+                    clone.Name = name
+                    clone.Parent = arm
+                    local joint = Instance.new("Motor6D")
+                    joint.Part0, joint.Part1 = arm, clone
+                    joint.C0 = offset
+                    joint.Parent = arm
+                    count = count + 1
+                end
+                attach(sleeves, "Sleeve", CFrame.new(0, 0, 0.5))
+                attach(gloves, "Glove", CFrame.new(0, 0, -1.5))
+            end
+        end)
+        return count
+    end
+    local function collectHide(orig, hideArms)
+        local weapon = orig:FindFirstChild("Weapon")
+        if not weapon then
+            return
+        end
+        local leftArm = hideArms and orig:FindFirstChild("Left Arm", true)
+        local rightArm = hideArms and orig:FindFirstChild("Right Arm", true)
+        for _, item in ipairs(orig:GetDescendants()) do
+            local belongsToArms = (leftArm and (item == leftArm or item:IsDescendantOf(leftArm)))
+                or (rightArm and (item == rightArm or item:IsDescendantOf(rightArm)))
+            if (item:IsDescendantOf(weapon) or belongsToArms) and not S.hiddenSet[item] then
+                if item:IsA("BasePart") then
+                    S.hiddenSet[item] = true
+                    S.hiddenN = S.hiddenN + 1
+                    S.hidden[S.hiddenN] = { inst = item, value = item.LocalTransparencyModifier, kind = "part" }
+                    item.LocalTransparencyModifier = 1
+                elseif item:IsA("Decal") or item:IsA("Texture") then
+                    S.hiddenSet[item] = true
+                    S.hiddenN = S.hiddenN + 1
+                    S.hidden[S.hiddenN] = { inst = item, value = item.Transparency, kind = "decal" }
+                    item.Transparency = 1
+                end
+            end
+        end
+    end
+    local function restoreHidden()
+        for i = 1, S.hiddenN do
+            local item = S.hidden[i]
+            if item.inst.Parent then
+                pcall(function()
+                    if item.kind == "part" then
+                        item.inst.LocalTransparencyModifier = item.value
+                    else
+                        item.inst.Transparency = item.value
+                    end
+                end)
+            end
+        end
+        S.hidden, S.hiddenSet, S.hiddenN = {}, {}, 0
+    end
+    local function findTrack(key)
+        for _, entry in ipairs(S.tracks) do
+            if entry.norm == key then
+                return entry
+            end
+        end
+    end
+    local function stopActions()
+        for _, entry in ipairs(S.tracks) do
+            if entry ~= S.idle and entry.track.IsPlaying then
+                pcall(entry.track.Stop, entry.track, 0.1)
+            end
+        end
+    end
+    local function playAction(entry)
+        stopActions()
+        pcall(entry.track.Play, entry.track, 0.1)
+    end
+    local function onInput(input, processed)
+        if processed or not S.vm or (S.origAnimator and S.syncMatched) then
+            return
+        end
+        local behavior = UserInputService.MouseBehavior
+        if behavior ~= Enum.MouseBehavior.LockCenter and behavior ~= Enum.MouseBehavior.LockCurrentPosition then
+            return
+        end
+        local now = os.clock()
+        if input.UserInputType == Enum.UserInputType.MouseButton1 and now - S.lastAttack >= 1 then
+            local pool = {}
+            for _, key in ipairs({ "heavyswing", "swing1", "swing2" }) do
+                local entry = findTrack(key)
+                if entry then pool[#pool + 1] = entry end
+            end
+            if #pool > 0 then
+                S.lastAttack = now
+                playAction(pool[math.random(1, #pool)])
+            end
+        elseif input.KeyCode == Enum.KeyCode.F then
+            local entry = findTrack("inspect")
+            if entry then playAction(entry) end
+        end
+    end
+    local function syncAnimations()
+        S.syncMatched = false
+        if S.origAnimator and S.origAnimator.Parent then
+            local ok, playing = pcall(S.origAnimator.GetPlayingAnimationTracks, S.origAnimator)
+            if ok and playing then
+                local want = {}
+                for _, original in ipairs(playing) do
+                    local key = norm(original.Name)
+                    if key == "" or key == "animation" then
+                        local okName, animationName = pcall(function()
+                            return original.Animation.Name
+                        end)
+                        if okName then
+                            key = norm(animationName)
+                        end
+                    end
+                    if key ~= "" and key ~= "idle" then
+                        local partial
+                        for _, entry in ipairs(S.tracks) do
+                            if entry ~= S.idle then
+                                if entry.norm == key then
+                                    partial = entry
+                                    break
+                                elseif not partial and (string.find(key, entry.norm, 1, true)
+                                    or string.find(entry.norm, key, 1, true)) then
+                                    partial = entry
+                                end
+                            end
+                        end
+                        if partial then want[partial] = true end
+                    end
+                end
+                for _, entry in ipairs(S.tracks) do
+                    if entry ~= S.idle then
+                        if want[entry] then
+                            S.syncMatched = true
+                            if not S.seen[entry] then
+                                S.seen[entry] = true
+                                playAction(entry)
+                            end
+                        else
+                            S.seen[entry] = nil
+                        end
+                    end
+                end
+            end
+        end
+        if S.idle then
+            local busy = false
+            for _, entry in ipairs(S.tracks) do
+                if entry ~= S.idle and entry.track.IsPlaying then
+                    busy = true
+                    break
+                end
+            end
+            if not busy and not S.idle.track.IsPlaying then
+                pcall(S.idle.track.Play, S.idle.track, 0.15)
+            end
+        end
+    end
+    local function despawn()
+        if S.inputConn then
+            S.inputConn:Disconnect()
+            S.inputConn = nil
+        end
+        for _, entry in ipairs(S.tracks) do
+            pcall(entry.track.Stop, entry.track, 0)
+        end
+        if S.vm then
+            S.vm:Destroy()
+        end
+        restoreHidden()
+        S.vm, S.root, S.orig, S.target = nil, nil, nil, nil
+        S.animator, S.origAnimator, S.tracks, S.idle, S.seen = nil, nil, {}, nil, {}
+        S.hideOrigArms = false
+        S.syncMatched = false
+    end
+    local function spawn(orig, preset, cam)
+        local template, animFolder, err = getAssets(preset.folder)
+        if not template then
+            S.why = err
+            return false
+        end
+        local vm = template:Clone()
+        if not vm then
+            S.why = "не удалось клонировать " .. preset.folder
+            return false
+        end
+        vm.Name = preset.folder
+        vm:SetAttribute("FLSkin", true)
+        graftArms(orig, vm)
+        local leftArm = vm:FindFirstChild("Left Arm", true)
+        local rightArm = vm:FindFirstChild("Right Arm", true)
+        local weapon = vm:FindFirstChild("Weapon")
+        for _, item in ipairs(vm:GetDescendants()) do
+            if item:IsA("BasePart") then
+                cleanPart(item)
+                if item.Name == "ViewmodelLight" then
+                    item.Transparency = 1
+                elseif (leftArm and (item == leftArm or item:IsDescendantOf(leftArm)))
+                    or (rightArm and (item == rightArm or item:IsDescendantOf(rightArm))) then
+                    item.LocalTransparencyModifier = 0
+                elseif not weapon or not item:IsDescendantOf(weapon) then
+                    item.LocalTransparencyModifier = 1
+                end
+            elseif item:IsA("PointLight") or item:IsA("SpotLight") or item:IsA("SurfaceLight") then
+                item.Enabled = false
+            end
+        end
+        local root = vm.PrimaryPart or vm:FindFirstChild("HumanoidRootPart", true)
+        if not root or not root:IsA("BasePart") then
+            vm:Destroy()
+            S.why = "в модели нет PrimaryPart/HumanoidRootPart"
+            return false
+        end
+        vm.PrimaryPart = root
+        root.Anchored = true
+        root.CFrame = cam.CFrame * CFrame.new(0, -1.5, preset.z or 1.25)
+        vm.Parent = cam
+        local animator, tracks, idle = buildAnimator(vm, animFolder)
+        S.vm, S.root, S.orig, S.target = vm, root, orig, preset.folder
+        S.animator, S.tracks, S.idle, S.seen = animator, tracks, idle, {}
+        S.syncMatched = false
+        S.origAnimator = orig:FindFirstChildWhichIsA("Animator", true)
+        S.hideOrigArms = leftArm ~= nil and rightArm ~= nil
+        collectHide(orig, S.hideOrigArms)
+        S.rescanAt = os.clock() + 1
+        local equip = findTrack("equip")
+        if equip then
+            playAction(equip)
+        elseif idle then
+            pcall(idle.track.Play, idle.track, 0.1)
+        end
+        if #tracks == 0 then
+            log("не найдены анимации для " .. preset.folder)
+        end
+        S.inputConn = UserInputService.InputBegan:Connect(onInput)
+        S.why = "ок"
+        return true
+    end
+    local function findActiveKnife(cam, preset)
+        for _, child in ipairs(cam:GetChildren()) do
+            if child ~= S.vm and child:IsA("Model") and KNIFE_NAMES[child.Name]
+                and child.Name ~= preset.folder and child:GetAttribute("FLSkin") ~= true
+                and child:FindFirstChild("Weapon") then
+                return child
+            end
+        end
+    end
+    local function enforceHidden(now)
+        for i = 1, S.hiddenN do
+            local saved = S.hidden[i]
+            local item = saved.inst
+            if item.Parent then
+                if saved.kind == "part" then
+                    if item.LocalTransparencyModifier ~= 1 then item.LocalTransparencyModifier = 1 end
+                elseif item.Transparency ~= 1 then
+                    item.Transparency = 1
+                end
+            end
+        end
+        if S.orig and now >= S.rescanAt then
+            S.rescanAt = now + 1
+            collectHide(S.orig, S.hideOrigArms)
+        end
+    end
+    local function place(cam)
+        local preset = currentPreset()
+        S.root.CFrame = cam.CFrame * CFrame.new(0, -1.5, preset.z or 1.25)
+    end
+    local function statusText()
+        if not CONFIG.skin_enabled then return "Выключено." end
+        if S.vm then
+            if #S.tracks == 0 then
+                return string.format("[%s] без анимаций · руки модели", currentPreset().name)
+            end
+            return string.format("[%s] ок · анимаций %d · руки модели",
+                currentPreset().name, #S.tracks)
+        end
+        return "Нож не в руках (" .. tostring(S.why) .. ")"
+    end
+    local function stepImpl(now)
+        if not CONFIG.skin_enabled then
+            if S.vm or S.hiddenN > 0 then despawn() end
+            return
+        end
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+        local preset = currentPreset()
+        local orig = findActiveKnife(cam, preset)
+        if S.vm and (S.vm.Parent == nil or S.orig ~= orig or not S.orig or S.orig.Parent == nil
+            or S.target ~= preset.folder) then
+            despawn()
+        end
+        if not S.vm and orig and now - S.failAt >= 1 then
+            local ok, result = pcall(spawn, orig, preset, cam)
+            if not ok or not result then
+                S.why = not ok and ("ошибка: " .. tostring(result)) or S.why
+                despawn()
+                S.failAt = now
+                log(S.why)
+            end
+        elseif not S.vm and not orig then
+            S.why = "ожидание ножа"
+        end
+        if S.vm then
+            enforceHidden(now)
+            syncAnimations()
+            place(cam)
+        end
+        if S.label and now - S.labelAt >= 0.4 then
+            S.labelAt = now
+            local text = statusText()
+            if S.label.Text ~= text then S.label.Text = text end
+        end
+    end
+    local function sync()
+        if not CONFIG.skin_enabled then
+            despawn()
+        else
+            S.failAt = -math.huge
+            stepImpl(os.clock())
+        end
+    end
+    local function info()
+        local lines = {
+            "mode=single-viewmodel-rig target=" .. currentPreset().folder
+                .. " enabled=" .. tostring(CONFIG.skin_enabled),
+            "spawned=" .. tostring(S.vm ~= nil) .. " why=" .. tostring(S.why)
+                .. " tracks=" .. tostring(#S.tracks) .. " sync=" .. tostring(S.syncMatched)
+        }
+        local trackNames = {}
+        for _, entry in ipairs(S.tracks) do trackNames[#trackNames + 1] = entry.name end
+        lines[#lines + 1] = "tracks: " .. table.concat(trackNames, ", ")
+        return table.concat(lines, "\n")
+    end
+    return {
+        names = names,
+        sync = sync,
+        restore = despawn,
+        info = info,
+        setLabel = function(label) S.label = label end,
+        step = function(now)
+            local ok, err = pcall(stepImpl, now)
+            if not ok then
+                S.why = "ошибка: " .. tostring(err)
+                log(S.why)
+                pcall(despawn)
+                S.failAt = now
+            end
+        end,
+    }
+end)()
 
 local function applyVisuals()
     applyColorCorrection()
@@ -2820,10 +5036,10 @@ local function applyVisuals()
     applySkyPreset(index)
     if CONFIG.util_nofog then
         CONFIG._smoke.suppress()
-        CONFIG._smoke.applyAtmospheres()
     else
         CONFIG._smoke.restore()
     end
+    CONFIG._skin.sync()
 end
 
 local function destroyVisuals()
@@ -2835,6 +5051,11 @@ local function destroyVisuals()
     end
     restoreSkyEnvironment()
     CONFIG._smoke.restore()
+    CONFIG._skin.restore()
+    if CONFIG._u and CONFIG._u.clearFlashEffects then
+        CONFIG._u.clearFlashEffects()
+    end
+    CONFIG._fx.cleanup()
 end
 
 applyVisuals()
@@ -2875,7 +5096,7 @@ if not parentOk then
     gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 end
 
-local MENU_W, MENU_H = 360, 440
+local MENU_W, MENU_H = 360, 508
 
 local main = Instance.new("Frame")
 main.Name = "Main"
@@ -2976,21 +5197,24 @@ end
 hideBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
 miniBtn.MouseButton1Click:Connect(function() setMenuVisible(true) end)
 
-local TABS = { "АИМ", "ESP", "КАМЕРА", "ВИЗУАЛ", "ФИШКИ", "ТРИГГЕР", "КОНФИГИ" }
-local CONTENT_Y = 90
+local TABS = { "АИМ", "ESP", "КАМЕРА", "ВИЗУАЛ", "ФИШКИ", "ТРИГГЕР", "СКИН", "КОНФИГИ" }
+local CONTENT_Y = 124
 local CONTENT_W = MENU_W - 24
-local CONTENT_H = 300
+local CONTENT_H = 336
 local tabButtons = {}
 local pages = {}
 local selectTab
 
 do
     local gap = 4
-    local tabW = (CONTENT_W - gap * (#TABS - 1)) / #TABS
+    local columns = 4
+    local tabW = (CONTENT_W - gap * (columns - 1)) / columns
     for i, title in ipairs(TABS) do
         local btn = Instance.new("TextButton")
         btn.Size = UDim2.fromOffset(tabW, 30)
-        btn.Position = UDim2.fromOffset(12 + (i - 1) * (tabW + gap), 52)
+        local row = math.floor((i - 1) / columns)
+        local column = (i - 1) % columns
+        btn.Position = UDim2.fromOffset(12 + column * (tabW + gap), 52 + row * 34)
         btn.BackgroundColor3 = COLOR_PANEL
         btn.BorderSizePixel = 0
         btn.Text = title
@@ -3269,11 +5493,15 @@ do
     makeToggle(page, 156, 28, colW, "HP-бар", "esp_hp")
     makeToggle(page, 0, 56, colW, "Трейсеры", "esp_tracer")
     makeToggle(page, 156, 56, colW, "Круг головы", "esp_head")
-    makeSlider(page, 0, 92, CONTENT_W, "Макс. дистанция", "esp_maxdist", 50, 3000, 50, "%d м")
-    local note = makeLabel(page, "Классическое ESP: бокс, полоса здоровья, имя и дистанция. Рисуется через Drawing API поверх игры.", 0, 142, CONTENT_W, 54, 11, COLOR_DIM, FONT)
+    makeToggle(page, 0, 84, colW, "Скелет", "esp_bones")
+    makeToggle(page, 156, 84, colW, "Chams (враги)", "esp_chams")
+    makeToggle(page, 0, 112, colW, "Цвета команд", "esp_team_colors")
+    makeToggle(page, 156, 112, colW, "Цвет видимости", "esp_vis_colors")
+    makeSlider(page, 0, 144, CONTENT_W, "Макс. дистанция", "esp_maxdist", 50, 3000, 50, "%d м")
+    makeToggle(page, 0, 188, CONTENT_W, "Линии гранат", "esp_grenade_path")
+    local note = makeLabel(page, "Скелет — линии между частями тела. Chams — подсветка врагов сквозь стены. Цвета: враг — красный, союзник — зелёный; вне прямой видимости — оранжевый/голубой.", 0, 220, CONTENT_W, 70, 10, COLOR_DIM, FONT)
     note.TextWrapped = true
     note.TextYAlignment = Enum.TextYAlignment.Top
-    makeToggle(page, 0, 200, CONTENT_W, "Линии гранат", "esp_grenade_path")
 end
 
 do
@@ -3281,10 +5509,79 @@ do
     makeToggle(page, 0, 0, CONTENT_W, "Камера на груди (bodycam)", "cam_enabled")
     makeSlider(page, 0, 34, CONTENT_W, "FOV камеры", "cam_fov", 50, 110, 1, "%d°")
     makeSlider(page, 0, 72, CONTENT_W, "Смещение вперёд", "cam_offset", -0.5, 2.0, 0.05, "%.2f")
-    local note = makeLabel(page, "Камера закреплена на уровне груди и смотрит туда же, куда обычная камера. Обзор — мышью, как обычно. Свой персонаж скрывается, чтобы не мешал обзору.", 0, 118, CONTENT_W, 78, 11, COLOR_DIM, FONT)
+    local note = makeLabel(page, "Камера закреплена на уровне груди и смотрит туда же, куда обычная камера. Свой персонаж скрывается, чтобы не мешал обзору.", 0, 110, CONTENT_W, 42, 10, COLOR_DIM, FONT)
     note.TextWrapped = true
     note.TextYAlignment = Enum.TextYAlignment.Top
 end
+
+;(function()
+    local page = pages[7]
+    makeToggle(page, 0, 0, CONTENT_W, "Включить скинченджер", "skin_enabled", CONFIG._skin.sync)
+
+    local selectedCard = Instance.new("Frame")
+    selectedCard.Position = UDim2.fromOffset(0, 34)
+    selectedCard.Size = UDim2.fromOffset(CONTENT_W, 52)
+    selectedCard.BackgroundColor3 = Color3.fromRGB(35, 31, 52)
+    selectedCard.BorderSizePixel = 0
+    selectedCard.Parent = page
+    addCorner(selectedCard, 8)
+    addStroke(selectedCard, COLOR_ACCENT, 1, 0.35)
+    makeLabel(selectedCard, "ВЫБРАННАЯ МОДЕЛЬ", 12, 5, CONTENT_W - 24, 14, 9, COLOR_DIM, FONT_MED)
+    local selectedName = makeLabel(selectedCard, "", 12, 20, CONTENT_W - 24, 24, 15, COLOR_TEXT, FONT_BOLD)
+    selectedName.TextTruncate = Enum.TextTruncate.AtEnd
+
+    makeLabel(page, "Выбери нож", 0, 92, CONTENT_W, 16, 10, COLOR_DIM, FONT_MED)
+
+    local cards = {}
+    local columns = 3
+    local gapX, gapY = 8, 8
+    local cardW = (CONTENT_W - gapX * (columns - 1)) / columns
+    local cardH = 42
+    local gridY = 112
+    local function refreshSkinSelection()
+        local selected = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5),
+            1, #CONFIG._skin.names)
+        selectedName.Text = CONFIG._skin.names[selected]
+        for i, card in ipairs(cards) do
+            local active = i == selected
+            card.Button.BackgroundColor3 = active and Color3.fromRGB(48, 37, 72) or Color3.fromRGB(30, 30, 40)
+            card.Name.TextColor3 = active and COLOR_TEXT or COLOR_DIM
+            card.Stroke.Color = active and COLOR_ACCENT or Color3.fromRGB(58, 58, 76)
+            card.Stroke.Transparency = active and 0.15 or 0
+            card.Mark.Visible = active
+        end
+    end
+    for i, name in ipairs(CONFIG._skin.names) do
+        local presetIndex = i
+        local row = math.floor((i - 1) / columns)
+        local column = (i - 1) % columns
+        local card = Instance.new("TextButton")
+        card.Position = UDim2.fromOffset(column * (cardW + gapX), gridY + row * (cardH + gapY))
+        card.Size = UDim2.fromOffset(cardW, cardH)
+        card.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+        card.BorderSizePixel = 0
+        card.Text = ""
+        card.AutoButtonColor = false
+        card.Parent = page
+        addCorner(card, 7)
+        local stroke = addStroke(card, Color3.fromRGB(58, 58, 76), 1, 0)
+        local title = makeLabel(card, name, 9, 0, cardW - 33, cardH, 11, COLOR_DIM, FONT_MED)
+        title.TextTruncate = Enum.TextTruncate.AtEnd
+        local mark = makeLabel(card, "✓", cardW - 20, 0, 16, cardH, 11, COLOR_ACCENT, FONT_BOLD, Enum.TextXAlignment.Center)
+        mark.Visible = false
+        cards[i] = { Button = card, Name = title, Stroke = stroke, Mark = mark }
+        card.MouseButton1Click:Connect(function()
+            CONFIG.skin_preset = presetIndex
+            refreshSkinSelection()
+            saveConfig()
+            CONFIG._skin.sync()
+        end)
+    end
+    uiRefreshers[#uiRefreshers + 1] = refreshSkinSelection
+    refreshSkinSelection()
+    local skinNote = makeLabel(page, "Выбор применяется сразу. Модель и её анимации заменяются вместе.", 0, 316, CONTENT_W, 18, 9, COLOR_DIM, FONT)
+    skinNote.TextTruncate = Enum.TextTruncate.AtEnd
+end)()
 
 do
     local page = pages[4]
@@ -3346,8 +5643,8 @@ local function refreshAllUI()
     refreshConfigUI()
 end
 
-do
-    local page = pages[7]
+;(function()
+    local page = pages[8]
     local activeLabel = makeLabel(page, "", 0, 0, CONTENT_W, 18, 12, COLOR_TEXT, FONT_MED)
     activeLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
@@ -3489,7 +5786,7 @@ do
     end)
 
     refreshConfigUI()
-end
+end)()
 
 switchProfile = function(name)
     if type(name) ~= "string" or configProfiles[name] == nil then
@@ -3569,18 +5866,20 @@ end
 
 refreshAllUI()
 
-local sep = Instance.new("Frame")
-sep.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
-sep.BorderSizePixel = 0
-sep.Position = UDim2.fromOffset(12, 392)
-sep.Size = UDim2.fromOffset(CONTENT_W, 1)
-sep.Parent = main
+do
+    local sep = Instance.new("Frame")
+    sep.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
+    sep.BorderSizePixel = 0
+    sep.Position = UDim2.fromOffset(12, 462)
+    sep.Size = UDim2.fromOffset(CONTENT_W, 1)
+    sep.Parent = main
+end
 
-local statusLabel = makeLabel(main, "ESP: 0  ·  Цель: —", 14, 398, 204, 30, 11, COLOR_DIM, FONT)
+local statusLabel = makeLabel(main, "ESP: 0  ·  Цель: —", 14, 468, 204, 30, 11, COLOR_DIM, FONT)
 statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
 local unloadBtn = Instance.new("TextButton")
-unloadBtn.Position = UDim2.fromOffset(MENU_W - 100, 398)
+unloadBtn.Position = UDim2.fromOffset(MENU_W - 100, 468)
 unloadBtn.Size = UDim2.fromOffset(86, 30)
 unloadBtn.BackgroundColor3 = Color3.fromRGB(46, 26, 32)
 unloadBtn.BorderSizePixel = 0
@@ -3595,20 +5894,23 @@ addStroke(unloadBtn, COLOR_DANGER, 1, 0.55)
 
 selectTab(1)
 
-local fovCircle = nil
-if DrawingLib then
-    local ok, circle = pcall(function() return DrawingLib.new("Circle") end)
-    if ok and circle then
-        fovCircle = circle
-        fovCircle.Thickness = 1
-        fovCircle.Filled = false
-        fovCircle.Transparency = 0.75
-        fovCircle.Color = Color3.fromRGB(255, 255, 255)
-        fovCircle.Visible = false
-        fovCircle.ZIndex = 1
+CONFIG._fovCircle = nil
+;(function()
+    if DrawingLib then
+        local ok, circle = pcall(function() return DrawingLib.new("Circle") end)
+        if ok and circle then
+            CONFIG._fovCircle = circle
+            CONFIG._fovCircle.Thickness = 1
+            CONFIG._fovCircle.Filled = false
+            CONFIG._fovCircle.Transparency = 0.75
+            CONFIG._fovCircle.Color = Color3.fromRGB(255, 255, 255)
+            CONFIG._fovCircle.Visible = false
+            CONFIG._fovCircle.ZIndex = 1
+        end
     end
-end
+end)()
 
+;(function()
 CONFIG._u = {
     crosshair = nil,
     crossWhite = Color3.fromRGB(245, 245, 250),
@@ -3936,34 +6238,20 @@ do
     end
 
 
-    function CONFIG._u.purgeFlashEffects()
-        local pg = nil
-        local ok, found = pcall(function()
-            return LocalPlayer:FindFirstChild("PlayerGui")
-        end)
-        if ok and found then
-            pg = found
-        else
-            local okDirect, direct = pcall(function()
-                return LocalPlayer.PlayerGui
-            end)
-            if okDirect and direct then
-                pg = direct
-            end
-        end
-        if pg then
-            local names = { "FlashbangEffect", "FlashScreenshot" }
-            for i = 1, #names do
-                local obj = pg:FindFirstChild(names[i])
-                if obj then
-                    pcall(function() obj:Destroy() end)
+    function CONFIG._u.clearFlashEffects()
+        local u = CONFIG._u
+        local marked = u.flashMarked
+        if marked ~= nil then
+            for obj, saved in pairs(marked) do
+                if saved ~= nil then
+                    pcall(function()
+                        obj.Enabled = saved.enabled
+                    end)
                 end
             end
+            table.clear(marked)
         end
-        local flashCC = Lighting:FindFirstChild("FlashbangColorCorrection")
-        if flashCC then
-            pcall(function() flashCC:Destroy() end)
-        end
+        u.flashActive = false
     end
 
     function CONFIG._u.readPing()
@@ -4669,8 +6957,10 @@ local function onFrame(dt)
     local vp = cam.ViewportSize
     CONFIG._u.stepAutoReload(localChar, now)
     CONFIG._u.stepRadar(cam, localChar, now)
-    if CONFIG.util_antiflash then
-        CONFIG._u.purgeFlashEffects()
+    CONFIG._fx.step(now)
+    CONFIG._skin.step(now)
+    if not CONFIG.util_antiflash and CONFIG._u.flashActive then
+        CONFIG._u.clearFlashEffects()
     end
     if CONFIG.util_nofog then
         if Lighting.FogStart ~= 0 then
@@ -4679,13 +6969,15 @@ local function onFrame(dt)
         if Lighting.FogEnd ~= 100000 then
             Lighting.FogEnd = 100000
         end
-        CONFIG._smoke.applyAtmospheres()
         CONFIG._smoke.accum = CONFIG._smoke.accum + dt
         if CONFIG._smoke.accum >= 0.1 then
             CONFIG._smoke.accum = 0
             CONFIG._smoke.suppress()
         end
-    elseif next(CONFIG._smoke.folders) ~= nil then
+    elseif next(CONFIG._smoke.folders) ~= nil
+        or next(CONFIG._smoke.emitters) ~= nil
+        or next(CONFIG._smoke.atmospheres) ~= nil
+        or next(CONFIG._smoke.postFx) ~= nil then
         CONFIG._smoke.accum = 0
         CONFIG._smoke.restore()
     end
@@ -4805,14 +7097,14 @@ local function onFrame(dt)
 
     local trigOn = CONFIG._u.stepTrigger(cam, localChar, now)
 
-    if fovCircle then
+    if CONFIG._fovCircle then
         if CONFIG.aim_enabled and CONFIG.aim_fovcircle then
-            fovCircle.Visible = true
-            fovCircle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-            fovCircle.Radius = CONFIG.aim_fov
-            fovCircle.Color = aimActive and COLOR_ACCENT or Color3.fromRGB(255, 255, 255)
-        elseif fovCircle.Visible then
-            fovCircle.Visible = false
+            CONFIG._fovCircle.Visible = true
+            CONFIG._fovCircle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+            CONFIG._fovCircle.Radius = CONFIG.aim_fov
+            CONFIG._fovCircle.Color = aimActive and COLOR_ACCENT or Color3.fromRGB(255, 255, 255)
+        elseif CONFIG._fovCircle.Visible then
+            CONFIG._fovCircle.Visible = false
         end
     end
     CONFIG._u.updateCrosshair(vp, aimActive or trigOn)
@@ -5057,9 +7349,9 @@ local function destroy()
     table.clear(botDescriptors)
     table.clear(botList)
     botScanAt = -math.huge
-    if fovCircle then
-        pcall(function() fovCircle:Remove() end)
-        fovCircle = nil
+    if CONFIG._fovCircle then
+        pcall(function() CONFIG._fovCircle:Remove() end)
+        CONFIG._fovCircle = nil
     end
     if CONFIG._u.crosshair then
         for i = 1, #CONFIG._u.crosshair do
@@ -5131,3 +7423,4 @@ if not DrawingLib then
     warn("[F Launcher RB] Drawing API не найден — ESP и круг FOV отключены")
 end
 -- 67 я люблю дипсик
+end)()
