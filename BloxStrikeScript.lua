@@ -378,6 +378,12 @@ local CONFIG = {
     cam_offset = 0.35,
     skin_enabled = false,
     skin_preset = 1,
+    skin_presets = "",
+    skin_anim_mode = 2,
+    skin_custom_enabled = false,
+    skin_custom_kind = 1,
+    skin_custom_flag = 1,
+    skin_custom_texture = "",
     vis_cc = false,
     vis_tint_hue = 210,
     vis_tint_strength = 0,
@@ -568,7 +574,40 @@ local function clampConfig()
     CONFIG.trig_delay = math.clamp(math.floor((tonumber(CONFIG.trig_delay) or 30) + 0.5), 0, 300)
     CONFIG.trig_interval = math.clamp(math.floor((tonumber(CONFIG.trig_interval) or 90) + 0.5), 30, 500)
     CONFIG.util_radar_range = math.clamp(math.floor((tonumber(CONFIG.util_radar_range) or 150) + 0.5), 30, 500)
-    CONFIG.skin_preset = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5), 1, 12)
+    CONFIG.skin_preset = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5), 1, 64)
+    local rawPresets = CONFIG.skin_presets
+    if type(rawPresets) ~= "string" or rawPresets == "" then
+        rawPresets = tostring(CONFIG.skin_preset)
+    end
+    if rawPresets == "none" then
+        CONFIG.skin_presets = "none"
+    else
+        local seenPresets, presetParts = {}, {}
+        for token in string.gmatch(rawPresets, "%d+") do
+            local index = tonumber(token)
+            if index and index >= 1 and index <= 64 and not seenPresets[index] then
+                seenPresets[index] = true
+                presetParts[#presetParts + 1] = tostring(index)
+            end
+        end
+        if #presetParts > 0 then
+            CONFIG.skin_presets = table.concat(presetParts, ",")
+            if not seenPresets[CONFIG.skin_preset] then
+                CONFIG.skin_preset = tonumber(presetParts[#presetParts]) or 1
+            end
+        else
+            CONFIG.skin_presets = "none"
+        end
+    end
+    CONFIG.skin_anim_mode = math.clamp(math.floor((tonumber(CONFIG.skin_anim_mode) or 2) + 0.5), 1, 3)
+    CONFIG.skin_custom_kind = math.clamp(math.floor((tonumber(CONFIG.skin_custom_kind) or 1) + 0.5), 1, 2)
+    CONFIG.skin_custom_flag = math.clamp(math.floor((tonumber(CONFIG.skin_custom_flag) or 1) + 0.5), 1, 8)
+    local customTexture = string.gsub(tostring(CONFIG.skin_custom_texture or ""), "[%c]", "")
+    customTexture = string.match(customTexture, "^%s*(.-)%s*$") or ""
+    if #customTexture > 96 then
+        customTexture = string.sub(customTexture, 1, 96)
+    end
+    CONFIG.skin_custom_texture = customTexture
     local function validBind(value)
         if type(value) ~= "string" then
             return false
@@ -2903,7 +2942,7 @@ local function fxOverlayLooksLike(obj, mode)
     if cls ~= "Frame" and cls ~= "CanvasGroup" and cls ~= "ImageLabel" then
         return false
     end
-            
+
     local bg = obj.BackgroundColor3
     local bt = obj.BackgroundTransparency
     if bg ~= nil and (type(bt) ~= "number" or bt <= 0.8) then
@@ -4044,6 +4083,7 @@ local function fxSmokeStep(nofog, now)
         return
     end
 
+   
     for obj in pairs(fxHiddenInSmoke) do
         if obj.Parent == nil then
             fxHiddenInSmoke[obj] = nil
@@ -4052,6 +4092,7 @@ local function fxSmokeStep(nofog, now)
         end
     end
 
+    
     for obj in pairs(fxPostCandidates) do
         if obj.Parent ~= nil and obj ~= colorCorrection
             and FX_SMOKE_POST[obj.ClassName]
@@ -4081,7 +4122,7 @@ local function fxSmokeCleanup()
     fxSmokeAnchorCache.scannedAt = -math.huge
     table.clear(fxSmokeAnchorCache.descendants)
 end
-        
+
 local function fxDump()
     local out = {}
     local function add(line)
@@ -4480,51 +4521,204 @@ return {
 end)()
 
 CONFIG._skin = (function()
-    local PRESETS = {
-        { name = "Карамбит", folder = "Karambit", z = 1.5 },
-        { name = "Бабочка", folder = "Butterfly Knife", z = 1.5 },
-        { name = "Стилет", folder = "Stiletto Knife", z = 1.25 },
-        { name = "Скелет", folder = "Skeleton Knife", z = 1.25 },
-        { name = "Гат", folder = "Gut Knife", z = 0.5 },
-        { name = "Флип", folder = "Flip Knife", z = 1.25 },
-        { name = "Кукри", folder = "Kukri Knife", z = 1.25 },
-        { name = "Талон", folder = "Talon Knife", z = 1.25 },
-        { name = "Наваха", folder = "Navaja Knife", z = 1.25 },
-        { name = "Номад", folder = "Nomad Knife", z = 1.25 },
-        { name = "Выживание", folder = "Survival Knife", z = 1.25 },
-        { name = "M9", folder = "M9 Bayonet", z = 1.0 },
+    local GROUPS = {
+        { id = "knives", title = "НОЖ" },
+        { id = "pistols", title = "ПИСТОЛЕТ" },
+        { id = "auto", title = "АВТОМАТ" },
     }
-    local KNIFE_NAMES = {
+    local PRESETS = {
+        { name = "Карамбит", folder = "Karambit", z = 1.5, kind = "knife", group = "knives" },
+        { name = "Бабочка", folder = "Butterfly Knife", z = 1.5, kind = "knife", group = "knives" },
+        { name = "Стилет", folder = "Stiletto Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Скелет", folder = "Skeleton Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Гат", folder = "Gut Knife", z = 0.5, kind = "knife", group = "knives" },
+        { name = "Флип", folder = "Flip Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Кукри", folder = "Kukri Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Талон", folder = "Talon Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Наваха", folder = "Navaja Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Номад", folder = "Nomad Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Выживание", folder = "Survival Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "M9", folder = "M9 Bayonet", z = 1.0, kind = "knife", group = "knives" },
+        { name = "T Knife", folder = "T Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "CT Knife", folder = "CT Knife", z = 1.25, kind = "knife", group = "knives" },
+        { name = "Glock-18", folder = "Glock-18", kind = "gun", group = "pistols" },
+        { name = "USP-S", folder = "USP-S", kind = "gun", group = "pistols" },
+        { name = "P250", folder = "P250", kind = "gun", group = "pistols" },
+        { name = "Five-SeveN", folder = "Five-SeveN", kind = "gun", group = "pistols" },
+        { name = "Tec-9", folder = "Tec-9", kind = "gun", group = "pistols" },
+        { name = "Desert Eagle", folder = "Desert Eagle", kind = "gun", group = "pistols" },
+        { name = "Dual Berettas", folder = "Dual Berettas", kind = "gun", group = "pistols" },
+        { name = "R8 Revolver", folder = "R8 Revolver", kind = "gun", group = "pistols" },
+        { name = "MAC-10", folder = "MAC-10", kind = "gun", group = "auto" },
+        { name = "MP9", folder = "MP9", kind = "gun", group = "auto" },
+        { name = "P90", folder = "P90", kind = "gun", group = "auto" },
+        { name = "Negev", folder = "Negev", kind = "gun", group = "auto" },
+        { name = "Zeus x27", folder = "Zeus x27", kind = "gun", group = "auto" },
+        { name = "AK-47", folder = "AK-47", kind = "gun", group = "auto" },
+        { name = "M4A4", folder = "M4A4", kind = "gun", group = "auto" },
+        { name = "M4A1-S", folder = "M4A1-S", kind = "gun", group = "auto" },
+        { name = "Galil AR", folder = "Galil AR", kind = "gun", group = "auto" },
+        { name = "FAMAS", folder = "FAMAS", kind = "gun", group = "auto" },
+        { name = "AUG", folder = "AUG", kind = "gun", group = "auto" },
+        { name = "SG 553", folder = "SG 553", kind = "gun", group = "auto" },
+        { name = "AWP", folder = "AWP", kind = "gun", group = "auto" },
+        { name = "SSG 08", folder = "SSG 08", kind = "gun", group = "auto" },
+        { name = "XM1014", folder = "XM1014", kind = "gun", group = "auto" },
+        { name = "MAG-7", folder = "MAG-7", kind = "gun", group = "auto" },
+        { name = "Nova", folder = "Nova", kind = "gun", group = "auto" },
+        { name = "Sawed-Off", folder = "Sawed-Off", kind = "gun", group = "auto" },
+    }
+    local KNIFE_ORIGINS = {
         ["Knife"] = true, ["T Knife"] = true, ["CT Knife"] = true,
         ["Karambit"] = true, ["Butterfly Knife"] = true, ["Stiletto Knife"] = true,
         ["Skeleton Knife"] = true, ["Gut Knife"] = true, ["Flip Knife"] = true,
         ["Kukri Knife"] = true, ["Survival Knife"] = true, ["Navaja Knife"] = true,
         ["Talon Knife"] = true, ["Nomad Knife"] = true, ["M9 Bayonet"] = true,
     }
-    local names = {}
+    local GUN_ORIGINS = {
+        ["Glock-18"] = true, ["USP-S"] = true, ["P250"] = true, ["Five-SeveN"] = true,
+        ["Tec-9"] = true, ["Desert Eagle"] = true, ["Dual Berettas"] = true, ["R8 Revolver"] = true,
+        ["MAC-10"] = true, ["MP9"] = true, ["P90"] = true, ["Negev"] = true, ["Zeus x27"] = true,
+        ["AK-47"] = true, ["M4A4"] = true, ["M4A1-S"] = true, ["Galil AR"] = true,
+        ["FAMAS"] = true, ["AUG"] = true, ["SG 553"] = true,
+        ["AWP"] = true, ["SSG 08"] = true,
+        ["XM1014"] = true, ["MAG-7"] = true, ["Nova"] = true, ["Sawed-Off"] = true,
+    }
+    local GUN_GROUP = {
+        ["Glock-18"] = "pistols", ["USP-S"] = "pistols", ["P250"] = "pistols", ["Five-SeveN"] = "pistols",
+        ["Tec-9"] = "pistols", ["Desert Eagle"] = "pistols", ["Dual Berettas"] = "pistols", ["R8 Revolver"] = "pistols",
+        ["MAC-10"] = "auto", ["MP9"] = "auto", ["P90"] = "auto", ["Negev"] = "auto", ["Zeus x27"] = "auto",
+        ["AK-47"] = "auto", ["M4A4"] = "auto", ["M4A1-S"] = "auto", ["Galil AR"] = "auto",
+        ["FAMAS"] = "auto", ["AUG"] = "auto", ["SG 553"] = "auto",
+        ["AWP"] = "auto", ["SSG 08"] = "auto",
+        ["XM1014"] = "auto", ["MAG-7"] = "auto", ["Nova"] = "auto", ["Sawed-Off"] = "auto",
+    }
+    local NOT_GUN = {
+        ["Smoke Grenade"] = true, ["Molotov"] = true, ["Flashbang"] = true,
+        ["Decoy Grenade"] = true, ["HE Grenade"] = true, ["Incendiary Grenade"] = true,
+        ["C4"] = true, ["LightSaber"] = true, ["Snowball"] = true,
+    }
+    local names, groupsOut = {}, {}
+    local groupById = {}
+    for i = 1, #GROUPS do
+        local g = { title = GROUPS[i].title, names = {}, indices = {} }
+        groupById[GROUPS[i].id] = g
+        groupsOut[i] = g
+    end
     for i = 1, #PRESETS do
-        names[i] = PRESETS[i].name
+        local preset = PRESETS[i]
+        names[i] = preset.name
+        local g = groupById[preset.group]
+        if g then
+            g.names[#g.names + 1] = preset.name
+            g.indices[#g.indices + 1] = i
+        end
     end
     local S = {
-        vm = nil, root = nil, orig = nil, target = nil,
+        vm = nil, root = nil, orig = nil, target = nil, preset = nil, rootOffset = nil,
         animator = nil, origAnimator = nil, tracks = {}, idle = nil, seen = {},
+        mirrorConn = nil, mirrorMode = false, mirrorById = {}, mirrorList = {},
         hidden = {}, hiddenSet = {}, hiddenN = 0, rescanAt = 0, hideOrigArms = false,
         syncMatched = false, inputConn = nil, lastAttack = 0,
         failAt = -math.huge, why = "ожидание", lastLog = nil,
         label = nil, labelAt = -math.huge,
+        customParts = {}, customImages = {}, customContent = {}, customImageKey = nil,
+        customTarget = nil, customKey = nil, customStatus = "", customFailAt = 0, customFailN = 0,
+        customEntries = {}, customEntryMap = {}, customLostAt = 0, bakeJobId = nil,
+        customCheckAt = 0, skinDiskBad = {}, skinMigrate = {},
     }
     local function norm(value)
         return string.lower(tostring(value)):gsub("[^%w]", "")
     end
     local function log(message)
-        if S.lastLog ~= message then
-            S.lastLog = message
-            print("[F Launcher RB][skin] " .. message)
-        end
+        S.lastLog = message
     end
     local function currentPreset()
         local index = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5), 1, #PRESETS)
         return PRESETS[index]
+    end
+    local function parseSelection()
+        local raw = tostring(CONFIG.skin_presets or "")
+        if raw == "none" then
+            return {}, {}
+        end
+        local out, seen = {}, {}
+        for token in string.gmatch(raw, "%d+") do
+            local index = tonumber(token)
+            if index and index >= 1 and index <= #PRESETS and not seen[index] then
+                seen[index] = true
+                out[#out + 1] = index
+            end
+        end
+        if #out == 0 then
+            local index = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5), 1, #PRESETS)
+            out[1] = index
+            seen[index] = true
+        end
+        return out, seen
+    end
+    local function toggleSelection(index)
+        index = math.floor(tonumber(index) or 0)
+        if not PRESETS[index] then
+            return false
+        end
+        local list = parseSelection()
+        local out, removed = {}, false
+        for i = 1, #list do
+            if list[i] == index then
+                removed = true
+            else
+                out[#out + 1] = list[i]
+            end
+        end
+        if not removed then
+            out[#out + 1] = index
+            CONFIG.skin_preset = index
+        elseif #out == 0 then
+            CONFIG.skin_presets = "none"
+            CONFIG.skin_preset = 1
+            return true
+        end
+        local parts = {}
+        for i = 1, #out do
+            parts[i] = tostring(out[i])
+        end
+        CONFIG.skin_presets = table.concat(parts, ",")
+        if removed and CONFIG.skin_preset == index then
+            CONFIG.skin_preset = out[#out] or 1
+        end
+        return true
+    end
+    local function presetFor(orig, kind)
+        local list = parseSelection()
+        if #list == 0 then
+            return nil, "ничего не выбрано"
+        end
+        for i = 1, #list do
+            local preset = PRESETS[list[i]]
+            if preset.kind == kind and preset.folder == orig.Name then
+                return nil, "свой скин"
+            end
+        end
+        local wanted = kind == "knife" and "knives" or (GUN_GROUP[orig.Name] or "auto")
+        for i = #list, 1, -1 do
+            local preset = PRESETS[list[i]]
+            if preset.kind == kind and preset.group == wanted then
+                return preset
+            end
+        end
+        return nil, "нет скина для этой категории"
+    end
+    local function statsOf(model)
+        local rot, def = Vector3.zero, Vector3.zero
+        local stats = model and model:FindFirstChild("Stats")
+        if stats then
+            local r = stats:FindFirstChild("Rotation")
+            if r and r:IsA("Vector3Value") then rot = r.Value end
+            local d = stats:FindFirstChild("Default")
+            if d and d:IsA("Vector3Value") then def = d.Value end
+        end
+        return rot, def
     end
     local function getAssets(folderName)
         local assets = game:GetService("ReplicatedStorage"):FindFirstChild("Assets")
@@ -4695,16 +4889,12 @@ CONFIG._skin = (function()
         return count
     end
     local function collectHide(orig, hideArms)
-        local weapon = orig:FindFirstChild("Weapon")
-        if not weapon then
-            return
-        end
-        local leftArm = hideArms and orig:FindFirstChild("Left Arm", true)
-        local rightArm = hideArms and orig:FindFirstChild("Right Arm", true)
+        local leftArm = orig:FindFirstChild("Left Arm", true)
+        local rightArm = orig:FindFirstChild("Right Arm", true)
         for _, item in ipairs(orig:GetDescendants()) do
             local belongsToArms = (leftArm and (item == leftArm or item:IsDescendantOf(leftArm)))
                 or (rightArm and (item == rightArm or item:IsDescendantOf(rightArm)))
-            if (item:IsDescendantOf(weapon) or belongsToArms) and not S.hiddenSet[item] then
+            if (hideArms or not belongsToArms) and not S.hiddenSet[item] then
                 if item:IsA("BasePart") then
                     S.hiddenSet[item] = true
                     S.hiddenN = S.hiddenN + 1
@@ -4715,6 +4905,11 @@ CONFIG._skin = (function()
                     S.hiddenN = S.hiddenN + 1
                     S.hidden[S.hiddenN] = { inst = item, value = item.Transparency, kind = "decal" }
                     item.Transparency = 1
+                elseif item:IsA("Highlight") then
+                    S.hiddenSet[item] = true
+                    S.hiddenN = S.hiddenN + 1
+                    S.hidden[S.hiddenN] = { inst = item, value = item.Enabled, kind = "highlight" }
+                    item.Enabled = false
                 end
             end
         end
@@ -4726,6 +4921,8 @@ CONFIG._skin = (function()
                 pcall(function()
                     if item.kind == "part" then
                         item.inst.LocalTransparencyModifier = item.value
+                    elseif item.kind == "highlight" then
+                        item.inst.Enabled = item.value
                     else
                         item.inst.Transparency = item.value
                     end
@@ -4748,12 +4945,132 @@ CONFIG._skin = (function()
             end
         end
     end
-    local function playAction(entry)
+    local function trackLength(track)
+        local ok, length = pcall(function() return track.Length end)
+        length = ok and tonumber(length) or nil
+        if length and length > 0 then
+            return length
+        end
+        return 0
+    end
+    local function speedFit(entry, origTrack)
+        local skinLen = trackLength(entry.track)
+        local origLen = trackLength(origTrack)
+        if skinLen <= 0 or origLen <= 0 or skinLen <= origLen then
+            return nil
+        end
+        local origSpeed = tonumber(origTrack.Speed) or 1
+        if origSpeed <= 0 then origSpeed = 1 end
+        return (skinLen / origLen) * origSpeed
+    end
+    local function playAction(entry, origTrack)
         stopActions()
-        pcall(entry.track.Play, entry.track, 0.1)
+        local mode = tonumber(CONFIG.skin_anim_mode) or 2
+        local speed = (origTrack and mode == 2) and speedFit(entry, origTrack) or nil
+        pcall(function()
+            if speed then
+                entry.track:Play(0.1, 1, speed)
+                local origTime = tonumber(origTrack.TimePosition) or 0
+                local skinLen = trackLength(entry.track)
+                local origLen = trackLength(origTrack)
+                if origTime > 0 and skinLen > 0 and origLen > 0 then
+                    entry.track.TimePosition = math.clamp(origTime * (skinLen / origLen), 0, skinLen)
+                end
+            else
+                entry.track:Play(0.1)
+            end
+        end)
+    end
+    local function ensureMirror(origTrack)
+        if not S.animator or not origTrack then return nil end
+        local anim = origTrack.Animation
+        if not anim then return nil end
+        local id = anim.AnimationId
+        local entry = S.mirrorById[id]
+        if not entry then
+            local ok, track = pcall(S.animator.LoadAnimation, S.animator, anim)
+            if not ok or not track then return nil end
+            entry = { track = track, name = anim.Name or "anim", id = id, src = nil }
+            S.mirrorById[id] = entry
+            S.mirrorList[#S.mirrorList + 1] = entry
+        end
+        pcall(function()
+            entry.track.Looped = origTrack.Looped
+            entry.track.Priority = origTrack.Priority
+        end)
+        entry.src = origTrack
+        return entry
+    end
+    local function replayMirror(entry, origTrack)
+        if not entry then return end
+        pcall(function()
+            local track = entry.track
+            local speed = tonumber(origTrack.Speed) or 1
+            if track.IsPlaying then track:Stop(0) end
+            track:Play(0, 1, speed)
+            if origTrack.TimePosition and origTrack.TimePosition > 0 then
+                track.TimePosition = origTrack.TimePosition
+            end
+        end)
+    end
+    local function onOrigAnimation(origTrack)
+        if not S.mirrorMode or not S.vm then return end
+        local entry = ensureMirror(origTrack)
+        if entry then
+            replayMirror(entry, origTrack)
+        end
+    end
+    local function startMirror()
+        S.mirrorMode = true
+        S.mirrorById, S.mirrorList = {}, {}
+        if S.origAnimator then
+            local ok, conn = pcall(function()
+                return S.origAnimator.AnimationPlayed:Connect(onOrigAnimation)
+            end)
+            if ok and conn then S.mirrorConn = conn end
+            local okPlaying, playing = pcall(S.origAnimator.GetPlayingAnimationTracks, S.origAnimator)
+            if okPlaying and playing then
+                for _, track in ipairs(playing) do
+                    onOrigAnimation(track)
+                end
+            end
+        end
+    end
+    local function stopMirror()
+        if S.mirrorConn then
+            pcall(function() S.mirrorConn:Disconnect() end)
+            S.mirrorConn = nil
+        end
+        for _, entry in ipairs(S.mirrorList) do
+            pcall(entry.track.Stop, entry.track, 0)
+        end
+        S.mirrorMode = false
+        S.mirrorById, S.mirrorList = {}, {}
+    end
+    local function syncMirror()
+        for _, entry in ipairs(S.mirrorList) do
+            local src = entry.src
+            if src then
+                pcall(function()
+                    local track = entry.track
+                    local speed = tonumber(src.Speed) or 1
+                    if src.IsPlaying then
+                        track.Speed = speed
+                        if not track.IsPlaying then
+                            track:Play(0, 1, speed)
+                        end
+                        if math.abs(track.TimePosition - src.TimePosition) > 0.15 then
+                            track.TimePosition = src.TimePosition
+                        end
+                    elseif track.IsPlaying then
+                        track:Stop(0.05)
+                    end
+                end)
+            end
+        end
     end
     local function onInput(input, processed)
-        if processed or not S.vm or (S.origAnimator and S.syncMatched) then
+        if processed or not S.vm or S.mirrorMode or (S.origAnimator and S.syncMatched) then
             return
         end
         local behavior = UserInputService.MouseBehavior
@@ -4777,6 +5094,10 @@ CONFIG._skin = (function()
         end
     end
     local function syncAnimations()
+        if S.mirrorMode then
+            syncMirror()
+            return
+        end
         S.syncMatched = false
         if S.origAnimator and S.origAnimator.Parent then
             local ok, playing = pcall(S.origAnimator.GetPlayingAnimationTracks, S.origAnimator)
@@ -4805,19 +5126,38 @@ CONFIG._skin = (function()
                                 end
                             end
                         end
-                        if partial then want[partial] = true end
+                        if partial then want[partial] = original end
                     end
                 end
+                local mode = tonumber(CONFIG.skin_anim_mode) or 2
                 for _, entry in ipairs(S.tracks) do
                     if entry ~= S.idle then
-                        if want[entry] then
+                        local source = want[entry]
+                        if source then
                             S.syncMatched = true
-                            if not S.seen[entry] then
-                                S.seen[entry] = true
-                                playAction(entry)
+                            local srcTime = tonumber(source.TimePosition) or 0
+                            if S.seen[entry] ~= source then
+                                S.seen[entry] = source
+                                entry.srcTime = srcTime
+                                playAction(entry, source)
+                            elseif srcTime + 0.05 < (entry.srcTime or 0) then
+                                entry.srcTime = srcTime
+                                playAction(entry, source)
+                            else
+                                entry.srcTime = srcTime
+                                if mode == 2 then
+                                    local speed = speedFit(entry, source)
+                                    if speed then
+                                        pcall(function() entry.track.Speed = speed end)
+                                    end
+                                end
                             end
-                        else
+                        elseif S.seen[entry] then
                             S.seen[entry] = nil
+                            entry.srcTime = nil
+                            if mode ~= 1 and entry.track.IsPlaying then
+                                pcall(entry.track.Stop, entry.track, 0.1)
+                            end
                         end
                     end
                 end
@@ -4836,11 +5176,23 @@ CONFIG._skin = (function()
             end
         end
     end
+    local customRestoreParts, customDestroyImages
+    local function destroyCustom()
+        if customRestoreParts then
+            customRestoreParts()
+        end
+        if customDestroyImages then
+            customDestroyImages()
+        end
+        S.customTarget, S.customKey, S.customStatus, S.customFailAt, S.customFailN = nil, nil, "", 0, 0
+        S.bakeFailedKey = nil
+    end
     local function despawn()
         if S.inputConn then
             S.inputConn:Disconnect()
             S.inputConn = nil
         end
+        stopMirror()
         for _, entry in ipairs(S.tracks) do
             pcall(entry.track.Stop, entry.track, 0)
         end
@@ -4848,10 +5200,21 @@ CONFIG._skin = (function()
             S.vm:Destroy()
         end
         restoreHidden()
-        S.vm, S.root, S.orig, S.target = nil, nil, nil, nil
+        S.vm, S.root, S.orig, S.target, S.preset, S.rootOffset = nil, nil, nil, nil, nil, nil
         S.animator, S.origAnimator, S.tracks, S.idle, S.seen = nil, nil, {}, nil, {}
         S.hideOrigArms = false
         S.syncMatched = false
+    end
+    local function statsCFrame(model)
+        local rot, def = statsOf(model)
+        return CFrame.Angles(rot.X, rot.Y, rot.Z) * CFrame.new(def.X, def.Y, def.Z)
+    end
+    local function place(cam)
+        local preset = S.preset or currentPreset()
+        if not S.root then return end
+        local offset = S.rootOffset or CFrame.identity
+        S.root.CFrame = cam.CFrame * statsCFrame(S.vm) * offset
+            * CFrame.new(preset.ox or 0, preset.oy or 0, preset.oz or 0)
     end
     local function spawn(orig, preset, cam)
         local template, animFolder, err = getAssets(preset.folder)
@@ -4866,6 +5229,11 @@ CONFIG._skin = (function()
         end
         vm.Name = preset.folder
         vm:SetAttribute("FLSkin", true)
+        pcall(function() vm:ScaleTo(0.1) end)
+        local okPivot, tplPivot = pcall(function() return vm:GetPivot() end)
+        if not okPivot or typeof(tplPivot) ~= "CFrame" then
+            tplPivot = nil
+        end
         graftArms(orig, vm)
         local leftArm = vm:FindFirstChild("Left Arm", true)
         local rightArm = vm:FindFirstChild("Right Arm", true)
@@ -4879,52 +5247,1989 @@ CONFIG._skin = (function()
                     or (rightArm and (item == rightArm or item:IsDescendantOf(rightArm))) then
                     item.LocalTransparencyModifier = 0
                 elseif not weapon or not item:IsDescendantOf(weapon) then
-                    item.LocalTransparencyModifier = 1
+                    if item.Transparency >= 1 or item.Name == "HumanoidRootPart" then
+                        item.LocalTransparencyModifier = 1
+                    end
                 end
             elseif item:IsA("PointLight") or item:IsA("SpotLight") or item:IsA("SurfaceLight") then
                 item.Enabled = false
             end
         end
-        local root = vm.PrimaryPart or vm:FindFirstChild("HumanoidRootPart", true)
+        local root = vm:FindFirstChild("HumanoidRootPart", true) or vm.PrimaryPart
         if not root or not root:IsA("BasePart") then
             vm:Destroy()
             S.why = "в модели нет PrimaryPart/HumanoidRootPart"
             return false
         end
+        local rootOffset = CFrame.identity
+        if tplPivot then
+            local okOffset, computed = pcall(function() return tplPivot:ToObjectSpace(root.CFrame) end)
+            if okOffset and typeof(computed) == "CFrame" then
+                rootOffset = computed
+            end
+        end
         vm.PrimaryPart = root
         root.Anchored = true
-        root.CFrame = cam.CFrame * CFrame.new(0, -1.5, preset.z or 1.25)
         vm.Parent = cam
         local animator, tracks, idle = buildAnimator(vm, animFolder)
-        S.vm, S.root, S.orig, S.target = vm, root, orig, preset.folder
+        stopMirror()
+        S.vm, S.root, S.orig, S.target, S.preset, S.rootOffset = vm, root, orig, preset.folder, preset, rootOffset
         S.animator, S.tracks, S.idle, S.seen = animator, tracks, idle, {}
         S.syncMatched = false
         S.origAnimator = orig:FindFirstChildWhichIsA("Animator", true)
         S.hideOrigArms = leftArm ~= nil and rightArm ~= nil
         collectHide(orig, S.hideOrigArms)
         S.rescanAt = os.clock() + 1
-        local equip = findTrack("equip")
+        local equip = findTrack("equip") or findTrack("draw") or findTrack("deploy")
         if equip then
             playAction(equip)
         elseif idle then
             pcall(idle.track.Play, idle.track, 0.1)
         end
         if #tracks == 0 then
-            log("не найдены анимации для " .. preset.folder)
+            if S.origAnimator then
+                startMirror()
+            else
+                log("не найдены анимации для " .. preset.folder)
+            end
         end
+        place(cam)
         S.inputConn = UserInputService.InputBegan:Connect(onInput)
         S.why = "ок"
         return true
     end
-    local function findActiveKnife(cam, preset)
+    local function weaponKindOf(child)
+        if child == S.vm or not child:IsA("Model") then return nil end
+        if child:GetAttribute("FLSkin") == true then return nil end
+        if not child:FindFirstChild("Weapon") then return nil end
+        if KNIFE_ORIGINS[child.Name] then return "knife" end
+        if GUN_ORIGINS[child.Name] then return "gun" end
+        if NOT_GUN[child.Name] then return nil end
+        return "gun"
+    end
+    local function findActiveWeapon(cam)
         for _, child in ipairs(cam:GetChildren()) do
-            if child ~= S.vm and child:IsA("Model") and KNIFE_NAMES[child.Name]
-                and child.Name ~= preset.folder and child:GetAttribute("FLSkin") ~= true
-                and child:FindFirstChild("Weapon") then
-                return child
+            local kind = weaponKindOf(child)
+            if kind then
+                return child, kind
             end
         end
     end
+    local updateCustom = (function()
+        local destroyImage
+        local traceLines = {}
+        local function trace(msg)
+            local n = #traceLines + 1
+            traceLines[n] = string.format("[%.2f] %s", os.clock(), msg)
+            if n > 80 then
+                table.remove(traceLines, 1)
+            end
+            if type(writefile) == "function" then
+                pcall(writefile, "flskin_trace.txt", table.concat(traceLines, "\n"))
+            end
+        end
+        local function restoreRecord(rec)
+            if rec.decals then
+                for _, decal in ipairs(rec.decals) do
+                    pcall(function()
+                        decal:Destroy()
+                    end)
+                end
+            end
+            local sa = rec.sa
+            if sa and sa.Parent then
+                if rec.created then
+                    pcall(function()
+                        sa:Destroy()
+                    end)
+                else
+                    if rec.hasOrigContent or rec.origContent ~= nil then
+                        pcall(function()
+                            sa.ColorMapContent = rec.origContent
+                        end)
+                    end
+                    if rec.hasOrigMap or rec.origMap ~= nil then
+                        pcall(function()
+                            sa.ColorMap = rec.origMap
+                        end)
+                    end
+                    if rec.hasOrigColor or rec.origColor ~= nil then
+                        pcall(function()
+                            sa.Color = rec.origColor
+                        end)
+                    end
+                end
+            end
+        end
+        local function restoreRecords(records)
+            for _, rec in ipairs(records) do
+                restoreRecord(rec)
+            end
+        end
+        local function entryReleaseImages(entry)
+            local imgs = entry.images
+            if not imgs then
+                return
+            end
+            local cache = S.bakeCache
+            for _, img in pairs(imgs) do
+                local keep = false
+                if cache then
+                    for _, set in pairs(cache.map) do
+                        for _, cimg in pairs(set) do
+                            if cimg == img then
+                                keep = true
+                                break
+                            end
+                        end
+                        if keep then
+                            break
+                        end
+                    end
+                end
+                if not keep then
+                    destroyImage(img)
+                end
+            end
+            entry.images = {}
+        end
+        local function destroyImages()
+            for _, img in ipairs(S.customImages) do
+                pcall(function()
+                    img:Destroy()
+                end)
+            end
+            S.customImages, S.customContent, S.customImageKey = {}, {}, nil
+        end
+        local function restoreEntry(entry)
+            local records = entry.records
+            if records and #records > 0 then
+                restoreRecords(records)
+            end
+            entry.records = {}
+        end
+        local function restoreAllEntries()
+            S.bakeId = (S.bakeId or 0) + 1
+            S.bakeBusy = false
+            S.bakeJobId = nil
+            local entries = S.customEntries or {}
+            local map = S.customEntryMap or {}
+            for i = 1, #entries do
+                local e = entries[i]
+                restoreEntry(e)
+                entryReleaseImages(e)
+                map[e.model] = nil
+            end
+            S.customEntries = {}
+            S.customEntryMap = {}
+            S.customParts = {}
+        end
+        customRestoreParts = restoreAllEntries
+        customDestroyImages = destroyImages
+        local function collectParts(target)
+            local weapon = target:FindFirstChild("Weapon") or target
+            local list, maxVol = {}, 0
+            for _, item in ipairs(weapon:GetDescendants()) do
+                if item:IsA("MeshPart") and item.Name ~= "ViewmodelLight"
+                    and item.Transparency < 1 and item.LocalTransparencyModifier < 1 then
+                    local size = item.Size
+                    local vol = size.X * size.Y * size.Z
+                    if vol > 1e-7 then
+                        list[#list + 1] = { part = item, vol = vol }
+                        if vol > maxVol then
+                            maxVol = vol
+                        end
+                    end
+                end
+            end
+            table.sort(list, function(a, b)
+                return a.vol > b.vol
+            end)
+            return list, maxVol
+        end
+        local TEXTURE_DIR = "FLauncherRB_textures"
+        local TEXTURE_EXTS = { "", ".png", ".jpg", ".jpeg" }
+        local function resolveTextureUrl(name)
+            if type(makefolder) == "function" and type(isfolder) == "function" then
+                pcall(function()
+                    if not isfolder(TEXTURE_DIR) then
+                        makefolder(TEXTURE_DIR)
+                    end
+                end)
+            end
+            if name == "" then
+                return nil, "имя текстуры не задано"
+            end
+            local id = string.match(name, "^rbxassetid://(%d+)$") or string.match(name, "^(%d+)$")
+            if id then
+                return "rbxassetid://" .. id
+            end
+            if string.find(name, "[/\\]") or string.find(name, "%.%.") then
+                return nil, "в имени файла нельзя / \\ и .."
+            end
+            if type(isfile) ~= "function" or type(getcustomasset) ~= "function" then
+                return nil, "executor без isfile/getcustomasset"
+            end
+            for _, ext in ipairs(TEXTURE_EXTS) do
+                local path = TEXTURE_DIR .. "/" .. name .. ext
+                local okFile, exists = pcall(isfile, path)
+                if okFile and exists then
+                    local okAsset, url = pcall(getcustomasset, path)
+                    if okAsset and type(url) == "string" and url ~= "" then
+                        return url
+                    end
+                    return nil, "getcustomasset: " .. tostring(url)
+                end
+            end
+            return nil, "файл не найден: " .. TEXTURE_DIR .. "/" .. name
+        end
+        local skinDisk = (function()
+            local SKIN_DIR = "skins"
+            local SKIN_VERSION = "FLSKIN1"
+            local SKIN_VERSION2 = "FLSKIN2"
+            local FLAG_CODES = { "uk", "ru", "by", "de", "pl", "fr", "it", "nl" }
+            local WEAPON_SLUGS = {
+                ["USP-S"] = "usp", ["Glock-18"] = "glock", ["P250"] = "p250",
+                ["Five-SeveN"] = "fiveseven", ["Tec-9"] = "tec9", ["Desert Eagle"] = "deagle",
+                ["Dual Berettas"] = "dualberettas", ["R8 Revolver"] = "r8",
+                ["MAC-10"] = "mac10", ["MP9"] = "mp9", ["P90"] = "p90",
+                ["Negev"] = "negev", ["Zeus x27"] = "zeus",
+                ["AK-47"] = "ak", ["M4A4"] = "m4a4", ["M4A1-S"] = "m4a1",
+                ["Galil AR"] = "galil", ["FAMAS"] = "famas", ["AUG"] = "aug",
+                ["SG 553"] = "sg553", ["AWP"] = "awp", ["SSG 08"] = "ssg08",
+                ["XM1014"] = "xm1014", ["MAG-7"] = "mag7", ["Nova"] = "nova",
+                ["Sawed-Off"] = "sawedoff",
+                ["Knife"] = "knife", ["T Knife"] = "tknife", ["CT Knife"] = "ctknife",
+                ["Karambit"] = "karambit", ["Butterfly Knife"] = "butterfly",
+                ["Stiletto Knife"] = "stiletto", ["Skeleton Knife"] = "skeleton",
+                ["Gut Knife"] = "gut", ["Flip Knife"] = "flip", ["Kukri Knife"] = "kukri",
+                ["Talon Knife"] = "talon", ["Navaja Knife"] = "navaja",
+                ["Nomad Knife"] = "nomad", ["Survival Knife"] = "survival",
+                ["M9 Bayonet"] = "m9",
+            }
+            local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            local B64_BYTES = table.create(64)
+            local DEC = table.create(256)
+            for i = 1, 64 do
+                local ch = string.byte(B64, i)
+                B64_BYTES[i - 1] = ch
+                DEC[ch] = i - 1
+            end
+            local band, rshift = bit32.band, bit32.rshift
+            local readU8, readU32 = buffer.readu8, buffer.readu32
+            local writeU8, writeU32 = buffer.writeu8, buffer.writeu32
+            local bcopy = buffer.copy
+            local sbyte = string.byte
+            local function b64encode(src)
+                local n = buffer.len(src)
+                local out = buffer.create(((n + 2) // 3) * 4)
+                local b64 = B64_BYTES
+                local oi, i = 0, 0
+                local full = n - (n % 3)
+                while i < full do
+                    local v = readU8(src, i) * 65536 + readU8(src, i + 1) * 256 + readU8(src, i + 2)
+                    writeU8(out, oi, b64[band(rshift(v, 18), 63)])
+                    writeU8(out, oi + 1, b64[band(rshift(v, 12), 63)])
+                    writeU8(out, oi + 2, b64[band(rshift(v, 6), 63)])
+                    writeU8(out, oi + 3, b64[band(v, 63)])
+                    i += 3
+                    oi += 4
+                end
+                local rem = n - full
+                if rem == 1 then
+                    local v = readU8(src, i) * 65536
+                    writeU8(out, oi, b64[band(rshift(v, 18), 63)])
+                    writeU8(out, oi + 1, b64[band(rshift(v, 12), 63)])
+                    writeU8(out, oi + 2, 61)
+                    writeU8(out, oi + 3, 61)
+                elseif rem == 2 then
+                    local v = readU8(src, i) * 65536 + readU8(src, i + 1) * 256
+                    writeU8(out, oi, b64[band(rshift(v, 18), 63)])
+                    writeU8(out, oi + 1, b64[band(rshift(v, 12), 63)])
+                    writeU8(out, oi + 2, b64[band(rshift(v, 6), 63)])
+                    writeU8(out, oi + 3, 61)
+                end
+                return buffer.tostring(out)
+            end
+            local function b64decode(s)
+                local n = #s
+                if n == 0 then
+                    return buffer.create(0)
+                end
+                if n % 4 ~= 0 then
+                    return nil, "длина base64"
+                end
+                local pad = 0
+                if sbyte(s, n) == 61 then
+                    pad += 1
+                    if sbyte(s, n - 1) == 61 then
+                        pad += 1
+                    end
+                end
+                local outLen = (n // 4) * 3 - pad
+                local out = buffer.create(outLen)
+                local map = DEC
+                local oi, i = 0, 1
+                while i <= n do
+                    local c1, c2, c3, c4 = sbyte(s, i), sbyte(s, i + 1), sbyte(s, i + 2), sbyte(s, i + 3)
+                    local v1, v2, v3, v4 = map[c1], map[c2], map[c3], map[c4]
+                    if not v1 or not v2 or v1 < 0 or v2 < 0 then
+                        return nil, "символ base64"
+                    end
+                    if c3 == 61 then
+                        if i + 4 <= n or c4 ~= 61 then
+                            return nil, "паддинг base64"
+                        end
+                    elseif not v3 or v3 < 0 then
+                        return nil, "символ base64"
+                    end
+                    if c4 ~= 61 and (not v4 or v4 < 0) then
+                        return nil, "символ base64"
+                    end
+                    if not v3 or v3 < 0 then v3 = 0 end
+                    if not v4 or v4 < 0 then v4 = 0 end
+                    local v = v1 * 262144 + v2 * 4096 + v3 * 64 + v4
+                    if oi < outLen then
+                        writeU8(out, oi, band(rshift(v, 16), 255))
+                        oi += 1
+                    end
+                    if oi < outLen then
+                        writeU8(out, oi, band(rshift(v, 8), 255))
+                        oi += 1
+                    end
+                    if oi < outLen then
+                        writeU8(out, oi, band(v, 255))
+                        oi += 1
+                    end
+                    i += 4
+                end
+                if oi ~= outLen then
+                    return nil, "размер base64"
+                end
+                return out
+            end
+            local function rleEncode(src)
+                local bytes = buffer.len(src)
+                local pixels = bytes // 4
+                local cap = bytes + (pixels + 127) // 128 + 8
+                local out = buffer.create(cap)
+                local oi = 0
+                local function flush(startPixel, count)
+                    writeU8(out, oi, count - 1)
+                    oi += 1
+                    bcopy(out, oi, src, startPixel * 4, count * 4)
+                    oi += count * 4
+                end
+                local i = 0
+                local litStart, litCount = 0, 0
+                while i < pixels do
+                    local v = readU32(src, i * 4)
+                    local run = 1
+                    while run < 128 and i + run < pixels and readU32(src, (i + run) * 4) == v do
+                        run += 1
+                    end
+                    if run >= 3 then
+                        if litCount > 0 then
+                            flush(litStart, litCount)
+                            litCount = 0
+                        end
+                        writeU8(out, oi, 127 + run)
+                        writeU32(out, oi + 1, v)
+                        oi += 5
+                        i += run
+                    else
+                        if litCount == 0 then
+                            litStart = i
+                        end
+                        if litCount + run > 128 then
+                            flush(litStart, litCount)
+                            litStart = i
+                            litCount = run
+                        else
+                            litCount += run
+                        end
+                        i += run
+                    end
+                end
+                if litCount > 0 then
+                    flush(litStart, litCount)
+                end
+                if oi == cap then
+                    return out
+                end
+                local trimmed = buffer.create(oi)
+                bcopy(trimmed, 0, out, 0, oi)
+                return trimmed
+            end
+            local function rleDecode(src, expected)
+                local slen = buffer.len(src)
+                local out = buffer.create(expected)
+                local si, oi = 0, 0
+                while si < slen do
+                    local tag = readU8(src, si)
+                    si += 1
+                    if tag < 128 then
+                        local count = (tag + 1) * 4
+                        if si + count > slen or oi + count > expected then
+                            return nil, "rle literal"
+                        end
+                        bcopy(out, oi, src, si, count)
+                        si += count
+                        oi += count
+                    else
+                        local count = tag - 127
+                        if si + 4 > slen or oi + count * 4 > expected then
+                            return nil, "rle repeat"
+                        end
+                        local v = readU32(src, si)
+                        si += 4
+                        for _ = 1, count do
+                            writeU32(out, oi, v)
+                            oi += 4
+                        end
+                    end
+                end
+                if oi ~= expected then
+                    return nil, "rle size"
+                end
+                return out
+            end
+            local function ensure()
+                if type(isfolder) ~= "function" or type(makefolder) ~= "function" then
+                    return
+                end
+                local ok, exists = pcall(isfolder, SKIN_DIR)
+                if not ok or not exists then
+                    pcall(makefolder, SKIN_DIR)
+                end
+            end
+            local function slug(weaponName)
+                local known = WEAPON_SLUGS[weaponName]
+                if known then
+                    return known
+                end
+                local s = string.lower(tostring(weaponName or "")):gsub("[^%w]+", "_")
+                s = string.gsub(s, "^_+", "")
+                s = string.gsub(s, "_+$", "")
+                if s == "" then
+                    s = "weapon"
+                end
+                return s
+            end
+            local function flagCode(index)
+                return FLAG_CODES[index] or ("f" .. tostring(index))
+            end
+            local function filePath(cid)
+                return SKIN_DIR .. "/" .. cid .. ".txt"
+            end
+            local function exists(cid)
+                if type(isfile) ~= "function" then
+                    return false
+                end
+                local ok, yes = pcall(isfile, filePath(cid))
+                return ok and yes == true
+            end
+            local function load(cid, weaponName, expectedFlag, neededMaps)
+                if type(readfile) ~= "function" then
+                    return nil, "readfile нет"
+                end
+                local okRead, text = pcall(readfile, filePath(cid))
+                if not okRead or type(text) ~= "string" or text == "" then
+                    return nil, "файл не прочитан"
+                end
+                local pos, len = 1, #text
+                local function nextLine()
+                    if pos > len then
+                        return nil
+                    end
+                    local nl = string.find(text, "\n", pos, true)
+                    local line
+                    if nl then
+                        line = string.sub(text, pos, nl - 1)
+                        pos = nl + 1
+                    else
+                        line = string.sub(text, pos)
+                        pos = len + 1
+                    end
+                    if string.sub(line, -1) == "\r" then
+                        line = string.sub(line, 1, -2)
+                    end
+                    return line
+                end
+                local version = nextLine()
+                local isOld = version == SKIN_VERSION
+                if not isOld and version ~= SKIN_VERSION2 then
+                    return nil, "не тот формат"
+                end
+                local gotWeapon, gotFlag
+                local atlases = {}
+                while true do
+                    local line = nextLine()
+                    if not line then
+                        break
+                    end
+                    if string.sub(line, 1, 7) == "weapon=" then
+                        gotWeapon = string.sub(line, 8)
+                    elseif string.sub(line, 1, 5) == "flag=" then
+                        gotFlag = string.sub(line, 6)
+                    elseif string.sub(line, 1, 6) == "atlas=" then
+                        local map = string.sub(line, 7)
+                        local sizeLine = nextLine()
+                        local w, h
+                        if sizeLine and string.sub(sizeLine, 1, 5) == "size=" then
+                            local ws, hs = string.match(sizeLine, "^size=(%d+)x(%d+)%s*$")
+                            w, h = tonumber(ws), tonumber(hs)
+                        end
+                        if not w or not h or w < 1 or h < 1 or w > 4096 or h > 4096 then
+                            return nil, "неверный размер атласа"
+                        end
+                        if isOld then
+                            local dataLine = nextLine()
+                            if not dataLine or string.sub(dataLine, 1, 5) ~= "data=" then
+                                return nil, "битая запись атласа"
+                            end
+                            if not neededMaps or neededMaps[map] then
+                                atlases[#atlases + 1] = {
+                                    map = map, w = w, h = h, b64 = string.sub(dataLine, 6),
+                                }
+                            end
+                        else
+                            local packedLine = nextLine()
+                            local packedN
+                            if packedLine then
+                                local ps = string.match(packedLine, "^packed=(%d+)%s*$")
+                                packedN = tonumber(ps)
+                            end
+                            if not packedN or packedN < 0 or packedN > 64 * 1024 * 1024 then
+                                return nil, "битая запись атласа"
+                            end
+                            if string.sub(text, pos, pos + 4) ~= "data=" then
+                                return nil, "битая запись атласа"
+                            end
+                            local rawStart = pos + 5
+                            if rawStart + packedN - 1 > len then
+                                return nil, "обрезанный атлас"
+                            end
+                            if not neededMaps or neededMaps[map] then
+                                atlases[#atlases + 1] = {
+                                    map = map, w = w, h = h,
+                                    rle = string.sub(text, rawStart, rawStart + packedN - 1),
+                                }
+                            end
+                            pos = rawStart + packedN
+                            if string.sub(text, pos, pos) == "\r" then
+                                pos = pos + 1
+                            end
+                            if string.sub(text, pos, pos) == "\n" then
+                                pos = pos + 1
+                            end
+                        end
+                    end
+                end
+                if gotWeapon ~= weaponName or gotFlag ~= expectedFlag then
+                    return nil, "скин для другого оружия/флага"
+                end
+                if #atlases == 0 then
+                    return nil, "нет нужных атласов"
+                end
+                return { weapon = gotWeapon, flag = gotFlag, atlases = atlases, old = isOld }
+            end
+            local function decode(b64, w, h)
+                local packed, err = b64decode(b64)
+                if not packed then
+                    return nil, err
+                end
+                local out, derr = rleDecode(packed, w * h * 4)
+                if not out then
+                    return nil, derr
+                end
+                return out, nil, packed
+            end
+            local function decodeRle(rle, w, h)
+                if type(rle) ~= "string" or rle == "" then
+                    return nil, "пустые данные"
+                end
+                return rleDecode(buffer.fromstring(rle), w * h * 4)
+            end
+            local function save(cid, weaponName, flag, atlases)
+                if type(writefile) ~= "function" then
+                    return false, "writefile нет"
+                end
+                ensure()
+                local out = { SKIN_VERSION2, "weapon=" .. weaponName, "flag=" .. flag }
+                local packedList = {}
+                for i, a in ipairs(atlases) do
+                    local packed = a.packed or rleEncode(a.data)
+                    packedList[i] = packed
+                    local raw = buffer.tostring(packed)
+                    out[#out + 1] = "atlas=" .. a.map
+                    out[#out + 1] = "size=" .. a.w .. "x" .. a.h
+                    out[#out + 1] = "packed=" .. #raw
+                    out[#out + 1] = "data=" .. raw
+                end
+                local content = table.concat(out, "\n") .. "\n"
+                local ok, err = pcall(writefile, filePath(cid), content)
+                if not ok then
+                    return false, err
+                end
+                if type(readfile) == "function" then
+                    local okBack, back = pcall(readfile, filePath(cid))
+                    if okBack and back ~= content then
+                        local alt = { SKIN_VERSION, "weapon=" .. weaponName, "flag=" .. flag }
+                        for i, a in ipairs(atlases) do
+                            alt[#alt + 1] = "atlas=" .. a.map
+                            alt[#alt + 1] = "size=" .. a.w .. "x" .. a.h
+                            alt[#alt + 1] = "data=" .. b64encode(packedList[i])
+                        end
+                        local okAlt, errAlt = pcall(writefile, filePath(cid), table.concat(alt, "\n") .. "\n")
+                        if not okAlt then
+                            return false, errAlt
+                        end
+                    end
+                end
+                return true
+            end
+            ensure()
+            return {
+                ensure = ensure,
+                exists = exists,
+                load = load,
+                decode = decode,
+                decodeRle = decodeRle,
+                save = save,
+                flagCode = flagCode,
+                id = function(weaponName, flagIndex)
+                    return slug(weaponName) .. "_" .. flagCode(flagIndex)
+                end,
+            }
+        end)()
+        local preloadedUrls = {}
+        local function preloadAsset(url)
+            if type(url) ~= "string" or url == "" or preloadedUrls[url] then
+                return
+            end
+            preloadedUrls[url] = true
+            task.spawn(function()
+                pcall(function()
+                    game:GetService("ContentProvider"):PreloadAsync({ url })
+                end)
+            end)
+        end
+        local function applyTexture(parts, maxVol, name, entry)
+            local baseUrl, baseErr = resolveTextureUrl(name)
+            if baseUrl then
+                preloadAsset(baseUrl)
+            end
+            local threshold = maxVol * 0.2
+            local primaryCount = 0
+            local applied, perPart, lastErr, records = 0, 0, baseErr, {}
+            local urlCache = {}
+            for _, entry in ipairs(parts) do
+                local part = entry.part
+                local isPrimary = false
+                if entry.vol >= threshold and primaryCount < 4 then
+                    primaryCount = primaryCount + 1
+                    isPrimary = true
+                end
+                local url = nil
+                if name ~= "" then
+                    local keys = { tostring(part.Name) }
+                    local saOrig = part:FindFirstChildOfClass("SurfaceAppearance")
+                    if saOrig then
+                        local okMap, mapValue = pcall(function()
+                            return saOrig.ColorMap
+                        end)
+                        local atlasId = okMap and string.match(tostring(mapValue), "(%d+)%s*$")
+                        if atlasId then
+                            keys[#keys + 1] = atlasId
+                        end
+                    end
+                    for _, k in ipairs(keys) do
+                        if urlCache[k] == nil then
+                            urlCache[k] = resolveTextureUrl(name .. "_" .. k) or false
+                        end
+                        if urlCache[k] then
+                            url = urlCache[k]
+                            break
+                        end
+                    end
+                    if url then
+                        perPart = perPart + 1
+                    end
+                end
+                if not url and isPrimary then
+                    url = baseUrl
+                end
+                if url then
+                    preloadAsset(url)
+                    local cache = S.customContent
+                    if not cache then
+                        cache = {}
+                        S.customContent = cache
+                    end
+                    local content = cache[url]
+                    if content == nil then
+                        local okContent, created = pcall(function()
+                            return Content.fromUri(url)
+                        end)
+                        if okContent and created ~= nil then
+                            content = created
+                            cache[url] = content
+                        end
+                    end
+                    local sa = part:FindFirstChildOfClass("SurfaceAppearance")
+                    local created = false
+                    if not sa then
+                        local newOk, newSa = pcall(function()
+                            local inst = Instance.new("SurfaceAppearance")
+                            inst.Parent = part
+                            return inst
+                        end)
+                        if newOk and newSa then
+                            sa = newSa
+                            created = true
+                        end
+                    end
+                    if sa then
+                        local rec = { part = part, sa = sa, created = created }
+                        if not created then
+                            local okMap, map = pcall(function()
+                                return sa.ColorMap
+                            end)
+                            if okMap then
+                                rec.origMap = map
+                                rec.hasOrigMap = true
+                            end
+                            local okOld, old = pcall(function()
+                                return sa.ColorMapContent
+                            end)
+                            if okOld then
+                                rec.origContent = old
+                                rec.hasOrigContent = true
+                            end
+                            local okColor, color = pcall(function()
+                                return sa.Color
+                            end)
+                            if okColor then
+                                rec.origColor = color
+                                rec.hasOrigColor = true
+                            end
+                        end
+                        local setOk, setErr = pcall(function()
+                            sa.Color = Color3.new(1, 1, 1)
+                            if content then
+                                sa.ColorMapContent = content
+                            else
+                                sa.ColorMap = url
+                            end
+                        end)
+                        if setOk then
+                            if content then
+                                rec.appliedContent = content
+                            else
+                                rec.appliedUrl = url
+                            end
+                            records[#records + 1] = rec
+                            applied = applied + 1
+                        else
+                            lastErr = setErr
+                            if created then
+                                pcall(function()
+                                    sa:Destroy()
+                                end)
+                            else
+                                pcall(function()
+                                    if rec.hasOrigContent or rec.origContent ~= nil then
+                                        sa.ColorMapContent = rec.origContent
+                                    end
+                                    if rec.hasOrigMap or rec.origMap ~= nil then
+                                        sa.ColorMap = rec.origMap
+                                    end
+                                    if rec.hasOrigColor or rec.origColor ~= nil then
+                                        sa.Color = rec.origColor
+                                    end
+                                end)
+                            end
+                        end
+                    else
+                        lastErr = lastErr or "нет SurfaceAppearance"
+                    end
+                end
+            end
+            if applied > 0 then
+                entry.records = records
+                entry.images = {}
+                entry.done = true
+                entry.pending = false
+                S.customFailAt = 0
+                S.customStatus = "image " .. applied .. "/" .. #parts .. " (по деталям: " .. perPart .. ") " .. name
+                log("custom: " .. S.customStatus)
+            else
+                restoreRecords(records)
+                entry.records = {}
+                entry.done = false
+                entry.pending = false
+                local message = "ошибка: " .. tostring(lastErr or "ColorMap")
+                if S.customStatus ~= message then
+                    S.customStatus = message
+                    log("custom: " .. message)
+                end
+            end
+        end
+        local BAKE_FLIP_V = false
+        local BAKE_PAD = 1.5
+        local BAKE_SLICE = 0.01
+        local BAKE_CACHE_MAX = 8
+        local BAKE_MESH_CACHE_MAX = 80
+        local BAKE_FLAGS = {
+            { vertical = false, { 0, 87, 183, 1 }, { 255, 215, 0, 1 } },
+            { vertical = false, { 255, 255, 255, 1 }, { 0, 57, 166, 1 }, { 213, 43, 30, 1 } },
+            { vertical = false, { 200, 49, 62, 2 }, { 0, 135, 62, 1 } },
+            { vertical = false, { 20, 20, 20, 1 }, { 221, 0, 0, 1 }, { 255, 206, 0, 1 } },
+            { vertical = false, { 255, 255, 255, 1 }, { 220, 20, 60, 1 } },
+            { vertical = true, { 0, 85, 164, 1 }, { 255, 255, 255, 1 }, { 239, 65, 53, 1 } },
+            { vertical = true, { 0, 146, 70, 1 }, { 255, 255, 255, 1 }, { 206, 43, 55, 1 } },
+            { vertical = false, { 174, 28, 40, 1 }, { 255, 255, 255, 1 }, { 33, 70, 139, 1 } },
+        }
+        local function prepareFlag(flag)
+            local n = #flag
+            local total = 0
+            for i = 1, n do
+                total = total + (flag[i][4] or 1)
+            end
+            local w1 = flag[1][4] or 1
+            local thr1 = w1 / total
+            local thr2 = 1.0001
+            local c3 = flag[2]
+            if n >= 3 then
+                thr2 = (w1 + (flag[2][4] or 1)) / total
+                c3 = flag[3]
+            end
+            c3 = c3 or flag[2]
+            local rshift = bit32.rshift
+            local function palette(c)
+                local cr, cg, cb = c[1], c[2], c[3]
+                local out = table.create(256)
+                for lum = 0, 255 do
+                    local kf = 209 + rshift(lum * 47 + 128, 8)
+                    local rr = rshift(cr * kf + 128, 8)
+                    local gg = rshift(cg * kf + 128, 8)
+                    local bb = rshift(cb * kf + 128, 8)
+                    out[lum] = rr + gg * 256 + bb * 65536 + 4278190080
+                end
+                return out
+            end
+            return {
+                vertical = flag.vertical,
+                thr1 = thr1, thr2 = thr2,
+                pal1 = palette(flag[1]),
+                pal2 = palette(flag[2]),
+                pal3 = palette(c3),
+            }
+        end
+        local readU32, writeU32 = buffer.readu32, buffer.writeu32
+        local bitBand, bitRshift = bit32.band, bit32.rshift
+        local function rasterFlagTriangle(ax, ay, bx, by, cx, cy, width, height, pad,
+            src, dst, s0, s1, s2, spec, shouldAbort)
+            local denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            local absDenom = math.abs(denom)
+            if absDenom < 1e-9 then
+                return false
+            end
+            local a0, b0 = (by - cy) / denom, (cx - bx) / denom
+            local c0 = -(a0 * cx + b0 * cy)
+            local a1, b1 = (cy - ay) / denom, (ax - cx) / denom
+            local c1 = -(a1 * cx + b1 * cy)
+            local a2, b2, c2 = -a0 - a1, -b0 - b1, 1 - c0 - c1
+            local e0 = math.sqrt((bx - cx) ^ 2 + (by - cy) ^ 2)
+            local e1 = math.sqrt((cx - ax) ^ 2 + (cy - ay) ^ 2)
+            local e2 = math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
+            local eps0, eps1, eps2 = pad * e0 / absDenom, pad * e1 / absDenom, pad * e2 / absDenom
+            local minX = math.max(0, math.floor(math.min(ax, bx, cx) - pad))
+            local maxX = math.min(width - 1, math.ceil(math.max(ax, bx, cx) + pad))
+            local minY = math.max(0, math.floor(math.min(ay, by, cy) - pad))
+            local maxY = math.min(height - 1, math.ceil(math.max(ay, by, cy) + pad))
+            local thr1, thr2 = spec.thr1, spec.thr2
+            local pal1, pal2, pal3 = spec.pal1, spec.pal2, spec.pal3
+            local ds0, ds1 = s0 - s2, s1 - s2
+            local rowCount = 0
+            for py = minY, maxY do
+                local y = py + 0.5
+                local p0, p1, p2 = b0 * y + c0, b1 * y + c1, b2 * y + c2
+                local xlo, xhi = -math.huge, math.huge
+                local empty = false
+                if math.abs(a0) < 1e-12 then
+                    if p0 < -eps0 then empty = true end
+                else
+                    local bound = (-eps0 - p0) / a0
+                    if a0 > 0 then xlo = math.max(xlo, bound) else xhi = math.min(xhi, bound) end
+                end
+                if math.abs(a1) < 1e-12 then
+                    if p1 < -eps1 then empty = true end
+                else
+                    local bound = (-eps1 - p1) / a1
+                    if a1 > 0 then xlo = math.max(xlo, bound) else xhi = math.min(xhi, bound) end
+                end
+                if math.abs(a2) < 1e-12 then
+                    if p2 < -eps2 then empty = true end
+                else
+                    local bound = (-eps2 - p2) / a2
+                    if a2 > 0 then xlo = math.max(xlo, bound) else xhi = math.min(xhi, bound) end
+                end
+                if not empty then
+                    local pxMin = math.max(minX, math.ceil(xlo - 0.5))
+                    local pxMax = math.min(maxX, math.floor(xhi - 0.5))
+                    if pxMin <= pxMax then
+                        local x = pxMin + 0.5
+                        local w0 = a0 * x + p0
+                        local w1 = a1 * x + p1
+                        local w2 = a2 * x + p2
+                        local off = (py * width + pxMin) * 4
+                        for _ = pxMin, pxMax do
+                            local t
+                            if w0 >= 0 and w1 >= 0 and w2 >= 0 then
+                                t = s2 + ds0 * w0 + ds1 * w1
+                            else
+                                local cw0 = w0 > 0 and w0 or 0
+                                local cw1 = w1 > 0 and w1 or 0
+                                local cw2 = w2 > 0 and w2 or 0
+                                local sum = cw0 + cw1 + cw2
+                                if sum > 0 then
+                                    t = (s0 * cw0 + s1 * cw1 + s2 * cw2) / sum
+                                end
+                            end
+                            if t then
+                                if t < 0 then
+                                    t = 0
+                                elseif t > 0.9999 then
+                                    t = 0.9999
+                                end
+                                local orig = readU32(src, off)
+                                local lum = bitRshift(bitBand(orig, 255) * 77
+                                    + bitBand(bitRshift(orig, 8), 255) * 150
+                                    + bitBand(bitRshift(orig, 16), 255) * 29, 8)
+                                local pal
+                                if t < thr1 then
+                                    pal = pal1
+                                elseif t < thr2 then
+                                    pal = pal2
+                                else
+                                    pal = pal3
+                                end
+                                writeU32(dst, off, pal[lum])
+                            end
+                            w0 = w0 + a0
+                            w1 = w1 + a1
+                            w2 = w2 + a2
+                            off = off + 4
+                        end
+                    end
+                end
+                rowCount = rowCount + 1
+                if bitBand(rowCount, 31) == 0 and shouldAbort() then
+                    return true
+                end
+            end
+            return false
+        end
+        local function unpack3(a, b, c)
+            if type(a) == "table" then
+                return a[1], a[2], a[3]
+            end
+            return a, b, c
+        end
+        local function loadMeshData(service, meshUri, hook)
+            local okMesh, mesh = pcall(function()
+                return service:CreateEditableMeshAsync(Content.fromUri(meshUri))
+            end)
+            if not okMesh or not mesh then
+                return nil, "EditableMesh: " .. tostring(mesh)
+            end
+            local function pick(names, ...)
+                local args = table.pack(...)
+                local lastErr = "нет метода"
+                for _, name in ipairs(names) do
+                    local ok, res = pcall(function()
+                        return mesh[name](mesh, table.unpack(args, 1, args.n))
+                    end)
+                    if ok then
+                        return name
+                    end
+                    lastErr = name .. ": " .. tostring(res)
+                end
+                error(lastErr, 0)
+            end
+            local okData, data = pcall(function()
+                local trisName = pick({ "GetTriangles", "GetFaces" })
+                local tris = mesh[trisName](mesh)
+                if type(tris) ~= "table" or #tris == 0 then
+                    error("в меше нет треугольников", 0)
+                end
+                local vName = pick({ "GetTriangleVertices", "GetFaceVertices" }, tris[1])
+                local uName = pick({ "GetTriangleUVs", "GetFaceUVs" }, tris[1])
+                local getV, getU, getPos, getUV = mesh[vName], mesh[uName], mesh.GetPosition, mesh.GetUV
+                local posCache, uvCache, list = {}, {}, {}
+                local function pos(id)
+                    local p = posCache[id]
+                    if not p then
+                        local v = getPos(mesh, id)
+                        p = { v.X, v.Y, v.Z }
+                        posCache[id] = p
+                    end
+                    return p
+                end
+                local function uv(id)
+                    local p = uvCache[id]
+                    if not p then
+                        local v = getUV(mesh, id)
+                        p = { v.X, v.Y }
+                        uvCache[id] = p
+                    end
+                    return p
+                end
+                for i, t in ipairs(tris) do
+                    local v0, v1, v2 = unpack3(getV(mesh, t))
+                    local u0, u1, u2 = unpack3(getU(mesh, t))
+                    list[i] = { pos(v0), pos(v1), pos(v2), uv(u0), uv(u1), uv(u2) }
+                    if hook and i % 256 == 0 then
+                        hook()
+                    end
+                end
+                local mn = { math.huge, math.huge, math.huge }
+                local mx = { -math.huge, -math.huge, -math.huge }
+                for _, p in pairs(posCache) do
+                    for k = 1, 3 do
+                        if p[k] < mn[k] then
+                            mn[k] = p[k]
+                        end
+                        if p[k] > mx[k] then
+                            mx[k] = p[k]
+                        end
+                    end
+                end
+                return { tris = list, min = mn, max = mx }
+            end)
+            pcall(function()
+                mesh:Destroy()
+            end)
+            if not okData then
+                return nil, tostring(data)
+            end
+            return data
+        end
+        local function toCameraSpace(part, data, camCF)
+            local mn, mx = data.min, data.max
+            local size = part.Size
+            local ex, ey, ez = mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3]
+            local sx = ex > 1e-6 and size.X / ex or 1
+            local sy = ey > 1e-6 and size.Y / ey or 1
+            local sz = ez > 1e-6 and size.Z / ez or 1
+            local cx, cy, cz = (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2, (mn[3] + mx[3]) / 2
+            local partCF = part.CFrame
+            local cache, out = {}, {}
+            local function conv(p)
+                local c = cache[p]
+                if not c then
+                    local world = partCF:PointToWorldSpace(Vector3.new((p[1] - cx) * sx, (p[2] - cy) * sy, (p[3] - cz) * sz))
+                    local v = camCF:PointToObjectSpace(world)
+                    c = { v.X, v.Y, v.Z }
+                    cache[p] = c
+                end
+                return c
+            end
+            for i, t in ipairs(data.tris) do
+                out[i] = { conv(t[1]), conv(t[2]), conv(t[3]), t[4], t[5], t[6] }
+            end
+            return out
+        end
+        function destroyImage(img)
+            pcall(function()
+                img:Destroy()
+            end)
+            local cc = S.customContent
+            if cc then
+                cc[img] = nil
+            end
+        end
+        local function contentForImage(img)
+            local cc = S.customContent
+            if not cc then
+                cc = {}
+                S.customContent = cc
+            end
+            local content = cc[img]
+            if content ~= nil then
+                return content
+            end
+            local okC, created = pcall(function()
+                return Content.fromObject(img)
+            end)
+            if not okC or created == nil then
+                return nil
+            end
+            cc[img] = created
+            return created
+        end
+        local function bakeCacheTouch(ckey)
+            local cache = S.bakeCache
+            if not cache then
+                return
+            end
+            local list = cache.list
+            for i, k in ipairs(list) do
+                if k == ckey then
+                    table.remove(list, i)
+                    list[#list + 1] = ckey
+                    return
+                end
+            end
+        end
+        local function cacheImageInUse(img)
+            local entries = S.customEntries
+            if entries then
+                for i = 1, #entries do
+                    local records = entries[i].records
+                    for j = 1, #records do
+                        if records[j].img == img then
+                            return true
+                        end
+                    end
+                end
+            end
+            local list = S.customParts
+            for i = 1, #list do
+                if list[i].img == img then
+                    return true
+                end
+            end
+            return false
+        end
+        local function releaseImages(imgs)
+            if not imgs then
+                return
+            end
+            for _, img in pairs(imgs) do
+                if not cacheImageInUse(img) then
+                    destroyImage(img)
+                end
+            end
+        end
+        local function bakeCachePut(ckey, imgs)
+            local cache = S.bakeCache
+            if not cache then
+                cache = { list = {}, map = {} }
+                S.bakeCache = cache
+            end
+            local old = cache.map[ckey]
+            if old then
+                for i, k in ipairs(cache.list) do
+                    if k == ckey then
+                        table.remove(cache.list, i)
+                        break
+                    end
+                end
+            end
+            cache.map[ckey] = imgs
+            cache.list[#cache.list + 1] = ckey
+            if old then
+                releaseImages(old)
+            end
+            while #cache.list > BAKE_CACHE_MAX do
+                local dropped = table.remove(cache.list, 1)
+                local dimgs = cache.map[dropped]
+                cache.map[dropped] = nil
+                releaseImages(dimgs)
+            end
+        end
+        local function collectBakeItems(parts)
+            local items = {}
+            for _, entry in ipairs(parts) do
+                local part = entry.part
+                local sa = part:FindFirstChildOfClass("SurfaceAppearance")
+                if sa then
+                    local okMap, map = pcall(function()
+                        return sa.ColorMap
+                    end)
+                    local okMesh, meshId = pcall(function()
+                        return part.MeshId
+                    end)
+                    if okMap and okMesh and map ~= "" and meshId ~= "" then
+                        items[#items + 1] = { part = part, sa = sa, map = map, meshId = meshId, vol = entry.vol }
+                    end
+                end
+            end
+            return items
+        end
+        local function applyOneItem(item, img, contents)
+            local content = contents[item.map]
+            if content == nil then
+                content = contentForImage(img) or false
+                contents[item.map] = content
+            end
+            if not content then
+                return nil, false
+            end
+            local sa = item.sa
+            local rec = { part = item.part, sa = sa, created = false, img = img }
+            local okOrigMap, origMap = pcall(function()
+                return sa.ColorMap
+            end)
+            if okOrigMap then
+                rec.origMap = origMap
+                rec.hasOrigMap = true
+            end
+            local okOrigContent, origContent = pcall(function()
+                return sa.ColorMapContent
+            end)
+            if okOrigContent then
+                rec.origContent = origContent
+                rec.hasOrigContent = true
+            end
+            local okOrigColor, origColor = pcall(function()
+                return sa.Color
+            end)
+            if okOrigColor then
+                rec.origColor = origColor
+                rec.hasOrigColor = true
+            end
+            local setOk = pcall(function()
+                sa.Color = Color3.new(1, 1, 1)
+                sa.ColorMapContent = content
+            end)
+            if not setOk then
+                pcall(function()
+                    if rec.hasOrigContent or rec.origContent ~= nil then
+                        sa.ColorMapContent = rec.origContent
+                    end
+                    if rec.hasOrigMap or rec.origMap ~= nil then
+                        sa.ColorMap = rec.origMap
+                    end
+                    if rec.hasOrigColor or rec.origColor ~= nil then
+                        sa.Color = rec.origColor
+                    end
+                end)
+                return nil, false
+            end
+            rec.appliedContent = content
+            return rec, true
+        end
+        local function applyGroupImage(g, img)
+            local records, applied, contents = {}, 0, {}
+            for _, item in ipairs(g.items) do
+                local rec, setOk = applyOneItem(item, img, contents)
+                if rec then
+                    records[#records + 1] = rec
+                    if setOk then
+                        applied = applied + 1
+                    end
+                end
+            end
+            return records, applied
+        end
+        local function applyBakedImages(items, imgMap)
+            local records, applied, contents = {}, 0, {}
+            for _, item in ipairs(items) do
+                local img = imgMap[item.map]
+                if img then
+                    local rec, setOk = applyOneItem(item, img, contents)
+                    if rec then
+                        records[#records + 1] = rec
+                        if setOk then
+                            applied = applied + 1
+                        end
+                    end
+                end
+            end
+            return records, applied
+        end
+        local function entrySetStatus(entry, target, text)
+            if S.customTarget == target then
+                S.customStatus = text
+            end
+        end
+        local function bakeFlag(target, parts, maxVol, key, flagIndex, cam, entry)
+            if entry.pending then
+                return
+            end
+            local targetName = tostring(target.Name)
+            local ckey = tostring(flagIndex) .. "|" .. targetName
+            local items = collectBakeItems(parts)
+            local cached = S.bakeCache and S.bakeCache.map[ckey]
+            if cached and #items > 0 then
+                if #entry.records > 0 then
+                    restoreEntry(entry)
+                end
+                local records, applied = applyBakedImages(items, cached)
+                if applied > 0 then
+                    entry.records = records
+                    entry.images = cached
+                    entry.done = true
+                    entry.pending = false
+                    S.customFailAt = 0
+                    S.customFailN = 0
+                    bakeCacheTouch(ckey)
+                    S.customStatus = "флаг: из кэша, деталей " .. applied
+                    log("custom: " .. S.customStatus .. " [" .. targetName .. "]")
+                    return
+                end
+                if #records > 0 then
+                    restoreRecords(records)
+                end
+            end
+            if #items == 0 then
+                entrySetStatus(entry, target, "флаг: нет деталей с ColorMap")
+                return
+            end
+            if #entry.records > 0 then
+                restoreEntry(entry)
+            end
+            local groups, neededMaps = {}, {}
+            for _, item in ipairs(items) do
+                local g = groups[item.map]
+                if not g then
+                    g = { map = item.map, items = {} }
+                    groups[item.map] = g
+                    neededMaps[item.map] = true
+                end
+                g.items[#g.items + 1] = item
+            end
+            local now0 = os.clock()
+            local flagCode = skinDisk.flagCode(flagIndex)
+            local cid = skinDisk.id(targetName, flagIndex)
+            local diskBad = S.skinDiskBad
+            if not diskBad then
+                diskBad = {}
+                S.skinDiskBad = diskBad
+            end
+            local hasDisk = not diskBad[cid] and skinDisk.exists(cid)
+            local diskAttempted = hasDisk
+            if hasDisk then
+                local parsed, perr = skinDisk.load(cid, targetName, flagCode, neededMaps)
+                local diskRecords, diskApplied, diskErr, diskImgs = {}, 0, nil, {}
+                local diskImgMap, migList = {}, {}
+                if parsed then
+                    local service = game:GetService("AssetService")
+                    for _, at in ipairs(parsed.atlases) do
+                        if target.Parent == nil then
+                            diskErr = "оружие пропало"
+                            break
+                        end
+                        local g = groups[at.map]
+                        if g then
+                            local decoded, derr, packed
+                            if at.rle then
+                                decoded, derr = skinDisk.decodeRle(at.rle, at.w, at.h)
+                            else
+                                decoded, derr, packed = skinDisk.decode(at.b64, at.w, at.h)
+                            end
+                            if not decoded then
+                                diskErr = derr
+                                break
+                            end
+                            local imgOk, img = pcall(function()
+                                return service:CreateEditableImage({ Size = Vector2.new(at.w, at.h) })
+                            end)
+                            if not imgOk or not img then
+                                imgOk, img = pcall(function()
+                                    return service:CreateEditableImageAsync(Content.fromUri(at.map))
+                                end)
+                            end
+                            local useOk = false
+                            if imgOk and img then
+                                local isz = img.Size
+                                if isz.X == at.w and isz.Y == at.h then
+                                    useOk = pcall(function()
+                                        img:WritePixelsBuffer(Vector2.new(0, 0), isz, decoded)
+                                    end)
+                                end
+                            end
+                            if useOk then
+                                diskImgs[#diskImgs + 1] = img
+                                local recs, applied = applyGroupImage(g, img)
+                                for _, rec in ipairs(recs) do
+                                    diskRecords[#diskRecords + 1] = rec
+                                end
+                                if applied > 0 then
+                                    diskApplied = diskApplied + applied
+                                    diskImgMap[at.map] = img
+                                    if parsed.old then
+                                        migList[#migList + 1] = {
+                                            map = at.map, w = at.w, h = at.h,
+                                            data = decoded, packed = packed,
+                                        }
+                                    end
+                                else
+                                    diskErr = "ColorMapContent не применился"
+                                    break
+                                end
+                            else
+                                if img then
+                                    destroyImage(img)
+                                end
+                                diskErr = "EditableImage " .. at.w .. "x" .. at.h
+                                break
+                            end
+                        end
+                    end
+                else
+                    diskErr = perr or "не прочитан"
+                end
+                if not diskErr and diskApplied > 0 then
+                    entry.records = diskRecords
+                    entry.images = diskImgMap
+                    entry.done = true
+                    entry.pending = false
+                    S.customFailAt = 0
+                    S.customFailN = 0
+                    S.bakeFailedKey = nil
+                    diskBad[cid] = nil
+                    if S.customTarget == target then
+                        S.customImageKey = key
+                    end
+                    bakeCachePut(ckey, diskImgMap)
+                    S.customStatus = "флаг: из skins/" .. cid .. ".txt, деталей " .. diskApplied
+                    log(string.format("custom: %s за %.1f с [%s]", S.customStatus,
+                        os.clock() - now0, targetName))
+                    if parsed.old and #migList > 0 then
+                        local migrate = S.skinMigrate
+                        if not migrate then
+                            migrate = {}
+                            S.skinMigrate = migrate
+                        end
+                        if not migrate[cid] then
+                            migrate[cid] = true
+                            task.spawn(function()
+                                task.wait()
+                                local okCall, saved = pcall(skinDisk.save, cid, targetName, flagCode, migList)
+                                if not (okCall and saved) then
+                                    migrate[cid] = nil
+                                else
+                                    log("custom: skins/" .. cid .. ".txt переписан в быстрый формат")
+                                end
+                            end)
+                        end
+                    end
+                    return
+                end
+                restoreRecords(diskRecords)
+                for _, img in ipairs(diskImgs) do
+                    destroyImage(img)
+                end
+                diskBad[cid] = true
+                hasDisk = false
+                log("custom: флаг: skins/" .. cid .. ".txt не подошёл ("
+                    .. tostring(diskErr or "0 деталей") .. "), запекаю заново")
+            end
+            if not diskAttempted then
+                local starts = S.bakeStarts or {}
+                local recent = {}
+                for _, t in ipairs(starts) do
+                    if now0 - t < 8 then
+                        recent[#recent + 1] = t
+                    end
+                end
+                S.bakeStarts = recent
+                if #recent >= 3 then
+                    S.customFailAt = now0 + 0.5
+                    entrySetStatus(entry, target, "флаг: ожидание")
+                    return
+                end
+                recent[#recent + 1] = now0
+            end
+            S.bakeId = (S.bakeId or 0) + 1
+            local myId = S.bakeId
+            entry.pending = true
+            S.bakeBusy = true
+            S.bakeJobId = myId
+            entrySetStatus(entry, target, "флаг: запекаю")
+            log("custom: флаг: старт [" .. targetName .. "] деталей=" .. #items)
+            task.spawn(function()
+                local created = {}
+                local allRecords = entry.records
+                local imgMap, saveList = {}, {}
+                local appliedTotal = 0
+                local abortLogged = false
+                local function stale()
+                    return S.bakeId ~= myId or target.Parent == nil
+                end
+                local function cleanup()
+                    for _, img in ipairs(created) do
+                        destroyImage(img)
+                    end
+                    created = {}
+                end
+                local function logAbort()
+                    if not abortLogged then
+                        abortLogged = true
+                        log("custom: флаг: прервано (смена оружия или настроек)")
+                    end
+                end
+                local function finishPending()
+                    entry.pending = false
+                    if S.bakeJobId == myId then
+                        S.bakeBusy = false
+                        S.bakeJobId = nil
+                    end
+                end
+                local function rollbackJob()
+                    if S.customEntryMap[target] == entry then
+                        restoreEntry(entry)
+                    end
+                    allRecords = entry.records
+                    cleanup()
+                    finishPending()
+                end
+                local lastYield = os.clock()
+                local function pause()
+                    if os.clock() - lastYield > BAKE_SLICE then
+                        task.wait()
+                        lastYield = os.clock()
+                    end
+                end
+                local ok, err = pcall(function()
+                    local flag = BAKE_FLAGS[flagIndex] or BAKE_FLAGS[1]
+                    local spec = prepareFlag(flag)
+                    local service = game:GetService("AssetService")
+                    local camCF = cam.CFrame
+                    if #items == 0 then
+                        error("нет деталей с ColorMap", 0)
+                    end
+                    local meshCache = S.meshCache
+                    if not meshCache then
+                        meshCache = { n = 0 }
+                        S.meshCache = meshCache
+                    end
+                    local failedMeshes, firstErr, loaded = {}, nil, 0
+                    for _, item in ipairs(items) do
+                        local data = meshCache[item.meshId]
+                        if data == nil and failedMeshes[item.meshId] == nil then
+                            local d, e = loadMeshData(service, item.meshId, pause)
+                            if d then
+                                if meshCache.n >= BAKE_MESH_CACHE_MAX then
+                                    meshCache = { n = 0 }
+                                    S.meshCache = meshCache
+                                end
+                                meshCache[item.meshId] = d
+                                meshCache.n = meshCache.n + 1
+                                data = d
+                            else
+                                failedMeshes[item.meshId] = true
+                                firstErr = firstErr or e
+                            end
+                        end
+                        if data then
+                            item.tris = toCameraSpace(item.part, data, camCF)
+                            loaded = loaded + 1
+                        end
+                        pause()
+                        if stale() then
+                            logAbort()
+                            return
+                        end
+                    end
+                    if loaded == 0 then
+                        error(firstErr or "меши не загрузились", 0)
+                    end
+                    log(string.format("custom: флаг: меши %d/%d за %.1f с", loaded, #items, os.clock() - now0))
+                    local minX, maxX, minY, maxY = math.huge, -math.huge, math.huge, -math.huge
+                    for _, item in ipairs(items) do
+                        if item.tris and item.vol >= maxVol * 0.01 then
+                            for _, t in ipairs(item.tris) do
+                                for k = 1, 3 do
+                                    local c = t[k]
+                                    minX, maxX = math.min(minX, c[1]), math.max(maxX, c[1])
+                                    minY, maxY = math.min(minY, c[2]), math.max(maxY, c[2])
+                                end
+                            end
+                        end
+                    end
+                    if minX == math.huge then
+                        error("нет геометрии", 0)
+                    end
+                    local spanX, spanY = math.max(maxX - minX, 1e-4), math.max(maxY - minY, 1e-4)
+                    local order = {}
+                    groups = {}
+                    for _, item in ipairs(items) do
+                        if item.tris then
+                            local g = groups[item.map]
+                            if not g then
+                                g = { map = item.map, items = {} }
+                                groups[item.map] = g
+                                order[#order + 1] = g
+                            end
+                            g.items[#g.items + 1] = item
+                        end
+                    end
+                    local minV = spec.vertical and minX or minY
+                    local invSpan = 1 / (spec.vertical and spanX or spanY)
+                    local aborted = false
+                    local imgErr = nil
+                    local groupsDone = 0
+                    local failedGroups = 0
+                    local function shouldAbort()
+                        pause()
+                        return stale()
+                    end
+                    for _, g in ipairs(order) do
+                        if stale() then
+                            aborted = true
+                            break
+                        end
+                        local okImg, img = pcall(function()
+                            return service:CreateEditableImageAsync(Content.fromUri(g.map))
+                        end)
+                        if not okImg or not img then
+                            failedGroups = failedGroups + 1
+                            imgErr = imgErr or ("EditableImage: " .. tostring(img))
+                        else
+                            local createdIdx = #created + 1
+                            created[createdIdx] = img
+                            local size = img.Size
+                            local W, H = size.X, size.Y
+                            local src = img:ReadPixelsBuffer(Vector2.new(0, 0), size)
+                            local dst = buffer.create(buffer.len(src))
+                            buffer.copy(dst, 0, src)
+                            for _, item in ipairs(g.items) do
+                                for _, t in ipairs(item.tris) do
+                                    local t0, t1, t2 = t[1], t[2], t[3]
+                                    local u0, u1, u2 = t[4], t[5], t[6]
+                                    local ax, ay = u0[1] * W, (BAKE_FLIP_V and (1 - u0[2]) or u0[2]) * H
+                                    local bx, by = u1[1] * W, (BAKE_FLIP_V and (1 - u1[2]) or u1[2]) * H
+                                    local cx, cy = u2[1] * W, (BAKE_FLIP_V and (1 - u2[2]) or u2[2]) * H
+                                    local s0, s1, s2
+                                    if spec.vertical then
+                                        s0 = (t0[1] - minV) * invSpan
+                                        s1 = (t1[1] - minV) * invSpan
+                                        s2 = (t2[1] - minV) * invSpan
+                                    else
+                                        s0 = 1 - (t0[2] - minV) * invSpan
+                                        s1 = 1 - (t1[2] - minV) * invSpan
+                                        s2 = 1 - (t2[2] - minV) * invSpan
+                                    end
+                                    if rasterFlagTriangle(ax, ay, bx, by, cx, cy, W, H, BAKE_PAD,
+                                        src, dst, s0, s1, s2, spec, shouldAbort) or stale() then
+                                        aborted = true
+                                        break
+                                    end
+                                end
+                                if aborted then
+                                    break
+                                end
+                                pause()
+                                if stale() then
+                                    aborted = true
+                                    break
+                                end
+                            end
+                            if aborted then
+                                break
+                            end
+                            img:WritePixelsBuffer(Vector2.new(0, 0), size, dst)
+                            if stale() then
+                                aborted = true
+                                break
+                            end
+                            local records, applied = applyGroupImage(g, img)
+                            for _, rec in ipairs(records) do
+                                allRecords[#allRecords + 1] = rec
+                            end
+                            if applied > 0 then
+                                appliedTotal = appliedTotal + applied
+                                imgMap[g.map] = img
+                                saveList[#saveList + 1] = { map = g.map, w = W, h = H, data = dst }
+                                groupsDone = groupsDone + 1
+                                entrySetStatus(entry, target, "флаг: " .. groupsDone .. "/" .. #order
+                                    .. " атласов, " .. appliedTotal .. " деталей")
+                                log("custom: флаг: атлас " .. tostring(g.map) .. " готов ("
+                                    .. applied .. " дет.)")
+                            else
+                                failedGroups = failedGroups + 1
+                                destroyImage(img)
+                                created[createdIdx] = nil
+                                imgErr = imgErr or "ColorMapContent не применился"
+                            end
+                            pause()
+                        end
+                    end
+                    if aborted or stale() then
+                        rollbackJob()
+                        logAbort()
+                        return
+                    end
+                    if appliedTotal == 0 then
+                        rollbackJob()
+                        local fails = (S.customFailN or 0) + 1
+                        S.customFailN = fails
+                        S.customFailAt = os.clock() + math.min(0.5 * 2 ^ (fails - 1), 5)
+                        entrySetStatus(entry, target, "ошибка: " .. tostring(imgErr or "ColorMapContent не применился"))
+                        log("custom: флаг " .. S.customStatus)
+                        return
+                    end
+                    created = {}
+                    finishPending()
+                    entry.records = allRecords
+                    entry.images = imgMap
+                    entry.done = true
+                    bakeCachePut(ckey, imgMap)
+                    S.customFailAt = 0
+                    S.customFailN = 0
+                    S.bakeFailedKey = nil
+                    diskBad[cid] = nil
+                    if S.customTarget == target then
+                        S.customImageKey = key
+                    end
+                    local doneGroups = 0
+                    for _ in pairs(imgMap) do
+                        doneGroups = doneGroups + 1
+                    end
+                    local extra = failedGroups > 0 and (" (не вышло: " .. failedGroups .. ")") or ""
+                    entrySetStatus(entry, target, "флаг: " .. doneGroups .. " атлас(ов), " .. appliedTotal
+                        .. " деталей" .. extra)
+                    log(string.format("custom: %s за %.1f с [%s]", S.customStatus,
+                        os.clock() - now0, targetName))
+                    if #saveList > 0 then
+                        local toSave = saveList
+                        task.spawn(function()
+                            task.wait()
+                            local okCall, saved, serr = pcall(skinDisk.save, cid, targetName, flagCode, toSave)
+                            if okCall and saved then
+                                log("custom: skins/" .. cid .. ".txt сохранён (" .. #toSave .. " атл.)")
+                            else
+                                log("custom: skins/" .. cid .. ".txt не сохранён: "
+                                    .. tostring(okCall and serr or saved))
+                            end
+                        end)
+                    end
+                end)
+                if not ok then
+                    rollbackJob()
+                    if stale() then
+                        logAbort()
+                    else
+                        local fails = (S.customFailN or 0) + 1
+                        S.customFailN = fails
+                        S.customFailAt = os.clock() + math.min(0.5 * 2 ^ (fails - 1), 5)
+                        entrySetStatus(entry, target, "ошибка: " .. tostring(err))
+                        log("custom: флаг " .. S.customStatus)
+                    end
+                end
+            end)
+        end
+        local function applyCustom(target, key, kind, flagIndex, texName, cam, entry)
+            local parts, maxVol = collectParts(target)
+            if #parts == 0 then
+                entrySetStatus(entry, target, "нет частей")
+                return
+            end
+            if kind == 2 then
+                applyTexture(parts, maxVol, texName, entry)
+                return
+            end
+            bakeFlag(target, parts, maxVol, key, flagIndex, cam or Workspace.CurrentCamera, entry)
+        end
+        local WHITE_COLOR = Color3.new(1, 1, 1)
+        local function enforceEntry(entry)
+            local list = entry.records
+            for i = 1, #list do
+                local rec = list[i]
+                local part, sa = rec.part, rec.sa
+                if part == nil or part.Parent == nil or sa == nil or sa.Parent == nil then
+                    return false
+                end
+                local needFix = false
+                if rec.appliedContent ~= nil then
+                    if sa.Color ~= WHITE_COLOR then
+                        needFix = true
+                    else
+                        local okCur, cur = pcall(function()
+                            return sa.ColorMapContent
+                        end)
+                        if okCur and cur == nil then
+                            needFix = true
+                        elseif rec.contentCmp and (not okCur or cur ~= rec.appliedContent) then
+                            needFix = true
+                        end
+                    end
+                elseif rec.appliedUrl ~= nil then
+                    local okRead, curMap = pcall(function()
+                        return sa.ColorMap
+                    end)
+                    if sa.Color ~= WHITE_COLOR or (okRead and curMap ~= rec.appliedUrl) then
+                        needFix = true
+                    end
+                end
+                if needFix then
+                    local okSet = pcall(function()
+                        sa.Color = WHITE_COLOR
+                        if rec.appliedContent ~= nil then
+                            sa.ColorMapContent = rec.appliedContent
+                        else
+                            sa.ColorMap = rec.appliedUrl
+                        end
+                    end)
+                    if not okSet then
+                        return false
+                    end
+                end
+            end
+            return true
+        end
+        local function pruneCustomEntries(now)
+            local entries = S.customEntries
+            local map = S.customEntryMap
+            local i = 1
+            while i <= #entries do
+                local e = entries[i]
+                local model = e.model
+                if model ~= nil and model.Parent ~= nil then
+                    e.lostAt = nil
+                    i = i + 1
+                else
+                    if e.lostAt == nil then
+                        e.lostAt = now
+                    end
+                    if model == nil or now - e.lostAt >= 0.3 then
+                        if map[model] == e then
+                            map[model] = nil
+                        end
+                        if S.customParts == e.records then
+                            S.customParts = {}
+                        end
+                        if S.customTarget == model then
+                            S.customTarget = nil
+                        end
+                        restoreEntry(e)
+                        entryReleaseImages(e)
+                        table.remove(entries, i)
+                    else
+                        i = i + 1
+                    end
+                end
+            end
+        end
+        local function getEntry(target, key)
+            local map = S.customEntryMap
+            local entry = map[target]
+            if entry and entry.key == key then
+                if entry.records and #entry.records > 0 and not entry.done and not entry.pending then
+                    restoreEntry(entry)
+                end
+                return entry
+            end
+            if entry then
+                restoreEntry(entry)
+                entryReleaseImages(entry)
+                local list = S.customEntries
+                for i = #list, 1, -1 do
+                    if list[i] == entry then
+                        table.remove(list, i)
+                        break
+                    end
+                end
+            end
+            entry = {
+                model = target, key = key, records = {}, images = {},
+                done = false, pending = false, lostAt = nil,
+            }
+            map[target] = entry
+            S.customEntries[#S.customEntries + 1] = entry
+            return entry
+        end
+        local function updateCustomImpl(cam)
+            local now = os.clock()
+            pruneCustomEntries(now)
+            if not CONFIG.skin_custom_enabled then
+                if S.customKey ~= nil or #S.customEntries > 0 or #S.customParts > 0
+                    or S.customImageKey ~= nil or S.customStatus ~= "" then
+                    destroyCustom()
+                end
+                return
+            end
+            local kind = math.clamp(math.floor((tonumber(CONFIG.skin_custom_kind) or 1) + 0.5), 1, 2)
+            local flagIndex = math.clamp(math.floor((tonumber(CONFIG.skin_custom_flag) or 1) + 0.5), 1, #BAKE_FLAGS)
+            local texName = tostring(CONFIG.skin_custom_texture or "")
+            local key = tostring(kind) .. "|" .. (kind == 1 and tostring(flagIndex) or texName)
+            if S.customKey ~= key then
+                destroyCustom()
+                S.customKey = key
+            end
+            local target = S.vm
+            if not target or target.Parent == nil then
+                target = findActiveWeapon(cam)
+            end
+            if not target then
+                if S.customTarget ~= nil then
+                    S.customTarget = nil
+                    S.customParts = {}
+                    S.customLostAt = now
+                end
+                return
+            end
+            local isNewTarget = S.customTarget ~= target
+            if isNewTarget then
+                S.customTarget = target
+                S.customLostAt = 0
+                S.customFailN = 0
+                S.customFailAt = 0
+            end
+            local entry = S.customEntryMap[target]
+            if not entry or entry.key ~= key then
+                entry = getEntry(target, key)
+            end
+            S.customParts = entry.records
+            if entry.done then
+                if enforceEntry(entry) then
+                    return
+                end
+                restoreEntry(entry)
+                entryReleaseImages(entry)
+                entry.records = {}
+                entry.images = {}
+                entry.done = false
+                entry.pending = false
+                S.customParts = entry.records
+                isNewTarget = true
+                S.customFailN = 0
+                S.customFailAt = 0
+            end
+            if entry.pending then
+                enforceEntry(entry)
+                return
+            end
+            local needApply = false
+            if isNewTarget then
+                if kind == 2 then
+                    needApply = true
+                else
+                    local ck = tostring(flagIndex) .. "|" .. tostring(target.Name)
+                    local cached = S.bakeCache and S.bakeCache.map[ck]
+                    local cid = skinDisk.id(target.Name, flagIndex)
+                    local diskBad = S.skinDiskBad
+                    local hasDisk = diskBad and not diskBad[cid] and skinDisk.exists(cid)
+                    if cached or hasDisk then
+                        needApply = true
+                    else
+                        S.customFailAt = now + 0.12
+                    end
+                end
+            elseif now >= (S.customFailAt or 0) then
+                needApply = true
+            end
+            if needApply then
+                applyCustom(target, key, kind, flagIndex, texName, cam, entry)
+                S.customParts = entry.records
+                if entry.done then
+                    S.customFailN = 0
+                    S.customFailAt = 0
+                elseif not entry.pending then
+                    local fails = (S.customFailN or 0) + 1
+                    S.customFailN = fails
+                    S.customFailAt = now + math.min(0.4 * 2 ^ (fails - 1), 4)
+                end
+            end
+        end
+        return updateCustomImpl
+    end)()
     local function enforceHidden(now)
         for i = 1, S.hiddenN do
             local saved = S.hidden[i]
@@ -4932,6 +7237,8 @@ CONFIG._skin = (function()
             if item.Parent then
                 if saved.kind == "part" then
                     if item.LocalTransparencyModifier ~= 1 then item.LocalTransparencyModifier = 1 end
+                elseif saved.kind == "highlight" then
+                    if item.Enabled then item.Enabled = false end
                 elseif item.Transparency ~= 1 then
                     item.Transparency = 1
                 end
@@ -4942,35 +7249,42 @@ CONFIG._skin = (function()
             collectHide(S.orig, S.hideOrigArms)
         end
     end
-    local function place(cam)
-        local preset = currentPreset()
-        S.root.CFrame = cam.CFrame * CFrame.new(0, -1.5, preset.z or 1.25)
+    local function trackCount()
+        return #S.tracks + #S.mirrorList
     end
     local function statusText()
         if not CONFIG.skin_enabled then return "Выключено." end
+        local preset = S.preset or currentPreset()
         if S.vm then
-            if #S.tracks == 0 then
-                return string.format("[%s] без анимаций · руки модели", currentPreset().name)
+            if trackCount() == 0 then
+                return string.format("[%s] без анимаций · руки модели", preset.name)
             end
             return string.format("[%s] ок · анимаций %d · руки модели",
-                currentPreset().name, #S.tracks)
+                preset.name, trackCount())
         end
-        return "Нож не в руках (" .. tostring(S.why) .. ")"
+        if S.why == "ожидание оружия" then
+            return "Оружие не в руках"
+        end
+        return "Не применено: " .. tostring(S.why)
     end
     local function stepImpl(now)
+        local cam = Workspace.CurrentCamera
         if not CONFIG.skin_enabled then
             if S.vm or S.hiddenN > 0 then despawn() end
+            if cam then updateCustom(cam) end
             return
         end
-        local cam = Workspace.CurrentCamera
         if not cam then return end
-        local preset = currentPreset()
-        local orig = findActiveKnife(cam, preset)
+        local orig, kind = findActiveWeapon(cam)
+        local preset, why = nil, nil
+        if orig then
+            preset, why = presetFor(orig, kind)
+        end
         if S.vm and (S.vm.Parent == nil or S.orig ~= orig or not S.orig or S.orig.Parent == nil
-            or S.target ~= preset.folder) then
+            or S.preset ~= preset) then
             despawn()
         end
-        if not S.vm and orig and now - S.failAt >= 1 then
+        if preset and not S.vm and now - S.failAt >= 1 then
             local ok, result = pcall(spawn, orig, preset, cam)
             if not ok or not result then
                 S.why = not ok and ("ошибка: " .. tostring(result)) or S.why
@@ -4978,14 +7292,22 @@ CONFIG._skin = (function()
                 S.failAt = now
                 log(S.why)
             end
-        elseif not S.vm and not orig then
-            S.why = "ожидание ножа"
+        elseif not preset and S.vm then
+            despawn()
+        end
+        if not S.vm then
+            if orig then
+                S.why = why or "нет скина для этого оружия"
+            else
+                S.why = "ожидание оружия"
+            end
         end
         if S.vm then
             enforceHidden(now)
             syncAnimations()
             place(cam)
         end
+        updateCustom(cam)
         if S.label and now - S.labelAt >= 0.4 then
             S.labelAt = now
             local text = statusText()
@@ -4994,26 +7316,45 @@ CONFIG._skin = (function()
     end
     local function sync()
         if not CONFIG.skin_enabled then
-            despawn()
+            if S.vm or S.hiddenN > 0 then despawn() end
+            local cam = Workspace.CurrentCamera
+            if cam then
+                local ok, err = pcall(updateCustom, cam)
+                if not ok then log("custom: " .. tostring(err)) end
+            end
         else
             S.failAt = -math.huge
             stepImpl(os.clock())
         end
     end
     local function info()
+        local list = parseSelection()
+        local selectedFolders = {}
+        for i = 1, #list do
+            selectedFolders[i] = PRESETS[list[i]].folder
+        end
         local lines = {
-            "mode=single-viewmodel-rig target=" .. currentPreset().folder
-                .. " enabled=" .. tostring(CONFIG.skin_enabled),
+            "mode=" .. (S.mirrorMode and "viewmodel-rig-mirror" or "viewmodel-rig")
+                .. " target=" .. (S.preset or currentPreset()).folder
+                .. " selected=" .. table.concat(selectedFolders, "|")
+                .. " enabled=" .. tostring(CONFIG.skin_enabled)
+                .. " anim=" .. tostring(CONFIG.skin_anim_mode)
+                .. " custom=" .. tostring(CONFIG.skin_custom_enabled) .. ":" .. tostring(CONFIG.skin_custom_kind),
             "spawned=" .. tostring(S.vm ~= nil) .. " why=" .. tostring(S.why)
-                .. " tracks=" .. tostring(#S.tracks) .. " sync=" .. tostring(S.syncMatched)
+                .. " tracks=" .. tostring(trackCount()) .. " sync=" .. tostring(S.syncMatched)
+                .. " customTex=" .. tostring(S.customStatus) .. " parts=" .. tostring(#S.customParts)
         }
         local trackNames = {}
         for _, entry in ipairs(S.tracks) do trackNames[#trackNames + 1] = entry.name end
+        for _, entry in ipairs(S.mirrorList) do trackNames[#trackNames + 1] = "~" .. entry.name end
         lines[#lines + 1] = "tracks: " .. table.concat(trackNames, ", ")
         return table.concat(lines, "\n")
     end
     return {
         names = names,
+        groups = groupsOut,
+        list = parseSelection,
+        toggle = toggleSelection,
         sync = sync,
         restore = despawn,
         info = info,
@@ -5197,7 +7538,7 @@ end
 hideBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
 miniBtn.MouseButton1Click:Connect(function() setMenuVisible(true) end)
 
-local TABS = { "АИМ", "ESP", "КАМЕРА", "ВИЗУАЛ", "ФИШКИ", "ТРИГГЕР", "СКИН", "КОНФИГИ" }
+local TABS = { "АИМ", "ESP", "КАМЕРА", "ВИЗУАЛ", "ФИШКИ", "ТРИГГЕР", "СКИН", "КАСТОМ", "КОНФИГИ" }
 local CONTENT_Y = 124
 local CONTENT_W = MENU_W - 24
 local CONTENT_H = 336
@@ -5207,7 +7548,7 @@ local selectTab
 
 do
     local gap = 4
-    local columns = 4
+    local columns = 5
     local tabW = (CONTENT_W - gap * (columns - 1)) / columns
     for i, title in ipairs(TABS) do
         local btn = Instance.new("TextButton")
@@ -5219,7 +7560,7 @@ do
         btn.BorderSizePixel = 0
         btn.Text = title
         btn.Font = FONT_MED
-        btn.TextSize = 10
+        btn.TextSize = 9
         btn.TextColor3 = COLOR_DIM
         btn.AutoButtonColor = false
         btn.Parent = main
@@ -5422,6 +7763,7 @@ local function makeChoice(parent, x, y, w, labelText, key, options, onChange)
         end
     end)
     refresh()
+    return holder
 end
 
 local function bindText(bind)
@@ -5517,33 +7859,76 @@ end
 ;(function()
     local page = pages[7]
     makeToggle(page, 0, 0, CONTENT_W, "Включить скинченджер", "skin_enabled", CONFIG._skin.sync)
+    makeChoice(page, 0, 30, CONTENT_W, "Анимация скина", "skin_anim_mode",
+        { "ВЫКЛ", "УСКОРЯТЬ", "ОБРЕЗАТЬ" })
 
     local selectedCard = Instance.new("Frame")
-    selectedCard.Position = UDim2.fromOffset(0, 34)
-    selectedCard.Size = UDim2.fromOffset(CONTENT_W, 52)
+    selectedCard.Position = UDim2.fromOffset(0, 64)
+    selectedCard.Size = UDim2.fromOffset(CONTENT_W, 48)
     selectedCard.BackgroundColor3 = Color3.fromRGB(35, 31, 52)
     selectedCard.BorderSizePixel = 0
     selectedCard.Parent = page
     addCorner(selectedCard, 8)
     addStroke(selectedCard, COLOR_ACCENT, 1, 0.35)
-    makeLabel(selectedCard, "ВЫБРАННАЯ МОДЕЛЬ", 12, 5, CONTENT_W - 24, 14, 9, COLOR_DIM, FONT_MED)
-    local selectedName = makeLabel(selectedCard, "", 12, 20, CONTENT_W - 24, 24, 15, COLOR_TEXT, FONT_BOLD)
+    makeLabel(selectedCard, "ВЫБРАННЫЕ МОДЕЛИ", 12, 4, CONTENT_W - 24, 12, 8, COLOR_DIM, FONT_MED)
+    local selectedName = makeLabel(selectedCard, "", 12, 17, CONTENT_W - 24, 26, 11, COLOR_TEXT, FONT_BOLD)
     selectedName.TextTruncate = Enum.TextTruncate.AtEnd
 
-    makeLabel(page, "Выбери нож", 0, 92, CONTENT_W, 16, 10, COLOR_DIM, FONT_MED)
-
+    local groups = CONFIG._skin.groups
+    local initialSelected = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5),
+        1, #CONFIG._skin.names)
+    local activeGroup = 1
+    for gi, group in ipairs(groups) do
+        for _, idx in ipairs(group.indices) do
+            if idx == initialSelected then
+                activeGroup = gi
+                break
+            end
+        end
+    end
+    local groupTabs = {}
     local cards = {}
-    local columns = 3
-    local gapX, gapY = 8, 8
+    local columns = 4
+    local gapX, gapY = 6, 4
     local cardW = (CONTENT_W - gapX * (columns - 1)) / columns
-    local cardH = 42
-    local gridY = 112
+    local cardH = 28
+    local gridY = 146
     local function refreshSkinSelection()
-        local selected = math.clamp(math.floor((tonumber(CONFIG.skin_preset) or 1) + 0.5),
-            1, #CONFIG._skin.names)
-        selectedName.Text = CONFIG._skin.names[selected]
-        for i, card in ipairs(cards) do
-            local active = i == selected
+        local list, seen = CONFIG._skin.list()
+        local labels = {}
+        for i = 1, #list do
+            labels[i] = CONFIG._skin.names[list[i]]
+        end
+        if #labels > 0 then
+            selectedName.Text = string.format("%s (%d)", table.concat(labels, ", "), #labels)
+        else
+            selectedName.Text = "Ничего не выбрано"
+        end
+        local groupCounts = {}
+        for gi, group in ipairs(groups) do
+            local count = 0
+            for _, idx in ipairs(group.indices) do
+                if seen[idx] then
+                    count = count + 1
+                end
+            end
+            groupCounts[gi] = count
+        end
+        for i, tab in ipairs(groupTabs) do
+            local active = i == activeGroup
+            tab.Button.BackgroundColor3 = active and Color3.fromRGB(48, 37, 72) or Color3.fromRGB(30, 30, 40)
+            tab.Button.TextColor3 = active and COLOR_TEXT or COLOR_DIM
+            tab.Stroke.Color = active and COLOR_ACCENT or Color3.fromRGB(58, 58, 76)
+            local count = groupCounts[i] or 0
+            if count > 0 then
+                tab.Button.Text = groups[i].title .. " " .. tostring(count)
+            else
+                tab.Button.Text = groups[i].title
+            end
+        end
+        for presetIndex, card in pairs(cards) do
+            card.Button.Visible = card.GroupIndex == activeGroup
+            local active = seen[presetIndex] == true
             card.Button.BackgroundColor3 = active and Color3.fromRGB(48, 37, 72) or Color3.fromRGB(30, 30, 40)
             card.Name.TextColor3 = active and COLOR_TEXT or COLOR_DIM
             card.Stroke.Color = active and COLOR_ACCENT or Color3.fromRGB(58, 58, 76)
@@ -5551,37 +7936,141 @@ end
             card.Mark.Visible = active
         end
     end
-    for i, name in ipairs(CONFIG._skin.names) do
-        local presetIndex = i
-        local row = math.floor((i - 1) / columns)
-        local column = (i - 1) % columns
-        local card = Instance.new("TextButton")
-        card.Position = UDim2.fromOffset(column * (cardW + gapX), gridY + row * (cardH + gapY))
-        card.Size = UDim2.fromOffset(cardW, cardH)
-        card.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
-        card.BorderSizePixel = 0
-        card.Text = ""
-        card.AutoButtonColor = false
-        card.Parent = page
-        addCorner(card, 7)
-        local stroke = addStroke(card, Color3.fromRGB(58, 58, 76), 1, 0)
-        local title = makeLabel(card, name, 9, 0, cardW - 33, cardH, 11, COLOR_DIM, FONT_MED)
-        title.TextTruncate = Enum.TextTruncate.AtEnd
-        local mark = makeLabel(card, "✓", cardW - 20, 0, 16, cardH, 11, COLOR_ACCENT, FONT_BOLD, Enum.TextXAlignment.Center)
-        mark.Visible = false
-        cards[i] = { Button = card, Name = title, Stroke = stroke, Mark = mark }
-        card.MouseButton1Click:Connect(function()
-            CONFIG.skin_preset = presetIndex
+    local tabGap = 6
+    local tabColumns = #groups
+    local tabW = (CONTENT_W - tabGap * (tabColumns - 1)) / tabColumns
+    for gi, group in ipairs(groups) do
+        local groupIndex = gi
+        local row = math.floor((gi - 1) / tabColumns)
+        local column = (gi - 1) % tabColumns
+        local tab = Instance.new("TextButton")
+        tab.Position = UDim2.fromOffset(column * (tabW + tabGap), 116 + row * 26)
+        tab.Size = UDim2.fromOffset(tabW, 24)
+        tab.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+        tab.BorderSizePixel = 0
+        tab.Text = group.title
+        tab.Font = FONT_MED
+        tab.TextSize = 9
+        tab.TextColor3 = COLOR_DIM
+        tab.AutoButtonColor = false
+        tab.Parent = page
+        addCorner(tab, 6)
+        local stroke = addStroke(tab, Color3.fromRGB(58, 58, 76), 1, 0)
+        groupTabs[gi] = { Button = tab, Stroke = stroke }
+        tab.MouseButton1Click:Connect(function()
+            activeGroup = groupIndex
             refreshSkinSelection()
-            saveConfig()
-            CONFIG._skin.sync()
         end)
+        for slot, presetIndex in ipairs(group.indices) do
+            local index = presetIndex
+            local cardRow = math.floor((slot - 1) / columns)
+            local cardColumn = (slot - 1) % columns
+            local card = Instance.new("TextButton")
+            card.Position = UDim2.fromOffset(cardColumn * (cardW + gapX), gridY + cardRow * (cardH + gapY))
+            card.Size = UDim2.fromOffset(cardW, cardH)
+            card.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+            card.BorderSizePixel = 0
+            card.Text = ""
+            card.AutoButtonColor = false
+            card.Parent = page
+            addCorner(card, 7)
+            local cardStroke = addStroke(card, Color3.fromRGB(58, 58, 76), 1, 0)
+            local title = makeLabel(card, CONFIG._skin.names[index], 7, 0, cardW - 22, cardH, 9, COLOR_DIM, FONT_MED)
+            title.TextTruncate = Enum.TextTruncate.AtEnd
+            local mark = makeLabel(card, "✓", cardW - 17, 0, 14, cardH, 10, COLOR_ACCENT, FONT_BOLD, Enum.TextXAlignment.Center)
+            mark.Visible = false
+            cards[index] = { Button = card, Name = title, Stroke = cardStroke, Mark = mark, GroupIndex = groupIndex }
+            card.MouseButton1Click:Connect(function()
+                CONFIG._skin.toggle(index)
+                refreshSkinSelection()
+                saveConfig()
+                CONFIG._skin.sync()
+            end)
+        end
     end
     uiRefreshers[#uiRefreshers + 1] = refreshSkinSelection
     refreshSkinSelection()
-    local skinNote = makeLabel(page, "Выбор применяется сразу. Модель и её анимации заменяются вместе.", 0, 316, CONTENT_W, 18, 9, COLOR_DIM, FONT)
+    local skinNote = makeLabel(page, "Вкладки: нож, пистолет, автомат — в каждой последний выбранный (своё оружие не подменяется). Анимация скина: УСКОРЯТЬ — длинная ускоряется под оружие, ОБРЕЗАТЬ — обрывается с ним.", 0, 304, CONTENT_W, 32, 8, COLOR_DIM, FONT)
+    skinNote.TextWrapped = true
     skinNote.TextTruncate = Enum.TextTruncate.AtEnd
 end)()
+
+do
+    local page = pages[8]
+
+    local warningCard = Instance.new("Frame")
+    warningCard.Position = UDim2.fromOffset(0, 0)
+    warningCard.Size = UDim2.fromOffset(CONTENT_W, 58)
+    warningCard.BackgroundColor3 = Color3.fromRGB(54, 38, 24)
+    warningCard.BorderSizePixel = 0
+    warningCard.Parent = page
+    addCorner(warningCard, 10)
+    addStroke(warningCard, Color3.fromRGB(255, 170, 60), 1, 0.35)
+
+    makeLabel(warningCard, "⚠️ БЕТА-ФУНКЦИЯ", 12, 6, CONTENT_W - 24, 18, 11, Color3.fromRGB(255, 190, 90), FONT_BOLD)
+    local warningText = makeLabel(warningCard,
+        "Эта функция находится в бете. Возможны баги и пропадание текстур.",
+        12, 24, CONTENT_W - 24, 28, 9, COLOR_TEXT, FONT)
+    warningText.TextWrapped = true
+    warningText.TextYAlignment = Enum.TextYAlignment.Top
+
+    makeToggle(page, 0, 64, CONTENT_W, "Текстура на оружии", "skin_custom_enabled", CONFIG._skin.sync)
+    local updateCustomFields = function() end
+    makeChoice(page, 0, 94, CONTENT_W, "Вид", "skin_custom_kind", { "ФЛАГ", "КАРТИНКА" }, function()
+        updateCustomFields()
+        CONFIG._skin.sync()
+    end)
+    local flagRow = makeChoice(page, 0, 130, CONTENT_W, "Флаг", "skin_custom_flag",
+        { "УКРАИНА", "РОССИЯ", "БЕЛАРУСЬ", "ГЕРМАНИЯ", "ПОЛЬША", "ФРАНЦИЯ", "ИТАЛИЯ", "НИДЕРЛАНДЫ" }, CONFIG._skin.sync)
+    local imageLabel = makeLabel(page, "Картинка", 0, 130, 110, 30, 12, COLOR_DIM, FONT)
+    local textureBox = Instance.new("TextBox")
+    textureBox.Position = UDim2.fromOffset(116, 130)
+    textureBox.Size = UDim2.fromOffset(CONTENT_W - 116, 30)
+    textureBox.BackgroundColor3 = Color3.fromRGB(36, 36, 47)
+    textureBox.BorderSizePixel = 0
+    textureBox.Font = FONT_MED
+    textureBox.TextSize = 12
+    textureBox.TextColor3 = COLOR_TEXT
+    textureBox.Text = tostring(CONFIG.skin_custom_texture or "")
+    textureBox.PlaceholderText = "файл из FLauncherRB_textures или ID"
+    textureBox.ClearTextOnFocus = false
+    textureBox.Parent = page
+    addCorner(textureBox, 6)
+    addStroke(textureBox, Color3.fromRGB(58, 58, 76), 1, 0)
+    textureBox.FocusLost:Connect(function()
+        local raw = string.gsub(tostring(textureBox.Text or ""), "[%c]", "")
+        raw = string.match(raw, "^%s*(.-)%s*$") or ""
+        if #raw > 96 then
+            raw = string.sub(raw, 1, 96)
+        end
+        textureBox.Text = raw
+        if CONFIG.skin_custom_texture ~= raw then
+            CONFIG.skin_custom_texture = raw
+            saveConfig()
+            CONFIG._skin.sync()
+        end
+    end)
+
+    updateCustomFields = function()
+        local imageMode = math.floor((tonumber(CONFIG.skin_custom_kind) or 1) + 0.5) == 2
+        flagRow.Visible = not imageMode
+        imageLabel.Visible = imageMode
+        textureBox.Visible = imageMode
+    end
+    uiRefreshers[#uiRefreshers + 1] = function()
+        updateCustomFields()
+        if UserInputService:GetFocusedTextBox() ~= textureBox then
+            local value = tostring(CONFIG.skin_custom_texture or "")
+            if textureBox.Text ~= value then
+                textureBox.Text = value
+            end
+        end
+    end
+    updateCustomFields()
+    local customNote = makeLabel(page, "ФЛАГ: цвета красятся прямо в текстуры оружия по его форме, как его видит камера (атласы применяются по мере готовности, повторно — из кэша). КАРТИНКА: положи .png/.jpg в workspace/FLauncherRB_textures и впиши имя без расширения или числовой ID ассета. Файл <имя>_<ID атласа>.png ляжет на все детали с этим атласом (ID виден в ColorMap детали), <имя>_<ИмяДетали>.png на одну деталь, а общий <имя>.png на четыре самые крупные детали.", 0, 172, CONTENT_W, 130, 9, COLOR_DIM, FONT)
+    customNote.TextWrapped = true
+    customNote.TextYAlignment = Enum.TextYAlignment.Top
+end
 
 do
     local page = pages[4]
@@ -5644,7 +8133,7 @@ local function refreshAllUI()
 end
 
 ;(function()
-    local page = pages[8]
+    local page = pages[9]
     local activeLabel = makeLabel(page, "", 0, 0, CONTENT_W, 18, 12, COLOR_TEXT, FONT_MED)
     activeLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
