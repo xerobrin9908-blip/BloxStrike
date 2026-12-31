@@ -2942,7 +2942,8 @@ local function fxOverlayLooksLike(obj, mode)
     if cls ~= "Frame" and cls ~= "CanvasGroup" and cls ~= "ImageLabel" then
         return false
     end
-
+    -- ImageColor3 не используем: полноэкранные Pattern/Glow/Vignette/аватарки
+    -- имеют белый или серый ImageColor3 при прозрачном фоне и не являются оверлеями.
     local bg = obj.BackgroundColor3
     local bt = obj.BackgroundTransparency
     if bg ~= nil and (type(bt) ~= "number" or bt <= 0.8) then
@@ -3869,6 +3870,7 @@ local function fxOverlayInvisible(obj)
     return true
 end
 
+-- границы спрятанной папки VoxelSmoke_ (вокселы остаются живыми, просто Parent = nil)
 local function fxSmokeRegion(item, now)
     local reg = fxSmokeState.regions[item]
     if reg and now - reg.at < 0.5 then
@@ -3963,6 +3965,7 @@ local function fxComputeInside(now)
     return fxSmokeAttr()
 end
 
+-- полноэкранные серые плашки без кнопок/текста; работает ТОЛЬКО пока ты в дыму
 local function fxSmokeScanOverlays()
     for obj in pairs(fxUiCandidates) do
         local cls = obj.ClassName
@@ -4083,7 +4086,7 @@ local function fxSmokeStep(nofog, now)
         return
     end
 
-   
+    -- удерживаем уже спрятанное (игра может включать обратно каждый кадр)
     for obj in pairs(fxHiddenInSmoke) do
         if obj.Parent == nil then
             fxHiddenInSmoke[obj] = nil
@@ -4092,7 +4095,7 @@ local function fxSmokeStep(nofog, now)
         end
     end
 
-    
+    -- пост-эффекты, которые включились УЖЕ в дыму (дымовой CC/blur игры)
     for obj in pairs(fxPostCandidates) do
         if obj.Parent ~= nil and obj ~= colorCorrection
             and FX_SMOKE_POST[obj.ClassName]
@@ -4123,6 +4126,7 @@ local function fxSmokeCleanup()
     table.clear(fxSmokeAnchorCache.descendants)
 end
 
+-- дамп состояния: кнопка в меню (вкладка ФИШКИ). Жми, КОГДА СТОИШЬ В ДЫМУ.
 local function fxDump()
     local out = {}
     local function add(line)
@@ -4624,8 +4628,8 @@ CONFIG._skin = (function()
         label = nil, labelAt = -math.huge,
         customParts = {}, customImages = {}, customContent = {}, customImageKey = nil,
         customTarget = nil, customKey = nil, customStatus = "", customFailAt = 0, customFailN = 0,
-        customEntries = {}, customEntryMap = {}, customLostAt = 0, bakeJobId = nil,
-        customCheckAt = 0, skinDiskBad = {}, skinMigrate = {},
+        customEntries = {}, customEntryMap = {}, customLostAt = 0, bakeJobId = nil, bakeCkey = nil,
+        skinDiskBad = {}, skinMigrate = {},
     }
     local function norm(value)
         return string.lower(tostring(value)):gsub("[^%w]", "")
@@ -5318,14 +5322,37 @@ CONFIG._skin = (function()
     local updateCustom = (function()
         local destroyImage
         local traceLines = {}
+        local traceDirty = false
+        local traceScheduled = false
+        local function flushTrace()
+            if not traceDirty then
+                return
+            end
+            traceDirty = false
+            if type(writefile) == "function" then
+                pcall(writefile, "flskin_trace.txt", table.concat(traceLines, "\n"))
+            end
+        end
         local function trace(msg)
             local n = #traceLines + 1
             traceLines[n] = string.format("[%.2f] %s", os.clock(), msg)
             if n > 80 then
                 table.remove(traceLines, 1)
             end
-            if type(writefile) == "function" then
-                pcall(writefile, "flskin_trace.txt", table.concat(traceLines, "\n"))
+            traceDirty = true
+            if task and task.spawn then
+                if not traceScheduled then
+                    traceScheduled = true
+                    task.spawn(function()
+                        if task.wait then
+                            task.wait()
+                        end
+                        traceScheduled = false
+                        flushTrace()
+                    end)
+                end
+            else
+                flushTrace()
             end
         end
         local function restoreRecord(rec)
@@ -5371,25 +5398,8 @@ CONFIG._skin = (function()
             if not imgs then
                 return
             end
-            local cache = S.bakeCache
             for _, img in pairs(imgs) do
-                local keep = false
-                if cache then
-                    for _, set in pairs(cache.map) do
-                        for _, cimg in pairs(set) do
-                            if cimg == img then
-                                keep = true
-                                break
-                            end
-                        end
-                        if keep then
-                            break
-                        end
-                    end
-                end
-                if not keep then
-                    destroyImage(img)
-                end
+                destroyImage(img)
             end
             entry.images = {}
         end
@@ -5412,6 +5422,7 @@ CONFIG._skin = (function()
             S.bakeId = (S.bakeId or 0) + 1
             S.bakeBusy = false
             S.bakeJobId = nil
+            S.bakeCkey = nil
             local entries = S.customEntries or {}
             local map = S.customEntryMap or {}
             for i = 1, #entries do
@@ -6026,6 +6037,14 @@ CONFIG._skin = (function()
                         if setOk then
                             if content then
                                 rec.appliedContent = content
+                                local okAM, am = pcall(function()
+                                    return sa.ColorMap
+                                end)
+                                if okAM then
+                                    rec.appliedMap = am
+                                    rec.hasAppliedMap = true
+                                end
+                                recordContentSig(rec, sa)
                             else
                                 rec.appliedUrl = url
                             end
@@ -6060,6 +6079,7 @@ CONFIG._skin = (function()
                 entry.records = records
                 entry.images = {}
                 entry.done = true
+                entry.verifyUntil = os.clock() + 0.3
                 entry.pending = false
                 S.customFailAt = 0
                 S.customStatus = "image " .. applied .. "/" .. #parts .. " (по деталям: " .. perPart .. ") " .. name
@@ -6370,6 +6390,56 @@ CONFIG._skin = (function()
             cc[img] = created
             return created
         end
+        local function getContentObject(c)
+            return c.Object
+        end
+        local function getContentUri(c)
+            return c.Uri
+        end
+        local function recordContentSig(rec, sa)
+            local okRead, cur = pcall(function()
+                return sa.ColorMapContent
+            end)
+            if not okRead or cur == nil then
+                return
+            end
+            local okO, o = pcall(getContentObject, cur)
+            if okO and o ~= nil then
+                rec.sigObj = o
+            else
+                local okU, u = pcall(getContentUri, cur)
+                if okU and u ~= nil then
+                    rec.sigUri = u
+                end
+            end
+            rec.sigStr = tostring(cur)
+        end
+        local function contentMatches(rec, cur)
+            if cur == nil then
+                return false
+            end
+            if cur == rec.appliedContent then
+                return true
+            end
+            if rec.sigObj ~= nil then
+                local okO, o = pcall(getContentObject, cur)
+                return okO and o == rec.sigObj
+            end
+            if rec.sigUri ~= nil then
+                local okU, u = pcall(getContentUri, cur)
+                if not okU or u ~= rec.sigUri then
+                    return false
+                end
+                if rec.sigStr ~= nil then
+                    return tostring(cur) == rec.sigStr
+                end
+                return true
+            end
+            if rec.sigStr ~= nil then
+                return tostring(cur) == rec.sigStr
+            end
+            return true
+        end
         local function bakeCacheTouch(ckey)
             local cache = S.bakeCache
             if not cache then
@@ -6384,44 +6454,13 @@ CONFIG._skin = (function()
                 end
             end
         end
-        local function cacheImageInUse(img)
-            local entries = S.customEntries
-            if entries then
-                for i = 1, #entries do
-                    local records = entries[i].records
-                    for j = 1, #records do
-                        if records[j].img == img then
-                            return true
-                        end
-                    end
-                end
-            end
-            local list = S.customParts
-            for i = 1, #list do
-                if list[i].img == img then
-                    return true
-                end
-            end
-            return false
-        end
-        local function releaseImages(imgs)
-            if not imgs then
-                return
-            end
-            for _, img in pairs(imgs) do
-                if not cacheImageInUse(img) then
-                    destroyImage(img)
-                end
-            end
-        end
-        local function bakeCachePut(ckey, imgs)
+        local function bakeCachePut(ckey, pixMap)
             local cache = S.bakeCache
             if not cache then
                 cache = { list = {}, map = {} }
                 S.bakeCache = cache
             end
-            local old = cache.map[ckey]
-            if old then
+            if cache.map[ckey] then
                 for i, k in ipairs(cache.list) do
                     if k == ckey then
                         table.remove(cache.list, i)
@@ -6429,17 +6468,57 @@ CONFIG._skin = (function()
                     end
                 end
             end
-            cache.map[ckey] = imgs
+            cache.map[ckey] = pixMap
             cache.list[#cache.list + 1] = ckey
-            if old then
-                releaseImages(old)
-            end
             while #cache.list > BAKE_CACHE_MAX do
                 local dropped = table.remove(cache.list, 1)
-                local dimgs = cache.map[dropped]
                 cache.map[dropped] = nil
-                releaseImages(dimgs)
             end
+        end
+        local function createAtlasImages(pixMap, items, service)
+            local imgMap, created, seen = {}, {}, {}
+            for _, item in ipairs(items) do
+                local map = item.map
+                if not seen[map] and pixMap[map] ~= nil then
+                    seen[map] = true
+                    local pix = pixMap[map]
+                    local okAll, errMsg = pcall(function()
+                        if type(pix) ~= "table" or pix.data == nil or not pix.w or not pix.h then
+                            error("битый кэш атласа", 0)
+                        end
+                        local imgOk, img = pcall(function()
+                            return service:CreateEditableImage({ Size = Vector2.new(pix.w, pix.h) })
+                        end)
+                        if not imgOk or not img then
+                            imgOk, img = pcall(function()
+                                return service:CreateEditableImageAsync(Content.fromUri(map))
+                            end)
+                        end
+                        if not imgOk or not img then
+                            error("EditableImage: " .. tostring(img), 0)
+                        end
+                        created[#created + 1] = img
+                        local isz = img.Size
+                        if isz.X ~= pix.w or isz.Y ~= pix.h then
+                            error("размер EditableImage " .. tostring(isz.X) .. "x" .. tostring(isz.Y), 0)
+                        end
+                        local okWrite, werr = pcall(function()
+                            img:WritePixelsBuffer(Vector2.new(0, 0), isz, pix.data)
+                        end)
+                        if not okWrite then
+                            error("WritePixelsBuffer: " .. tostring(werr), 0)
+                        end
+                        imgMap[map] = img
+                    end)
+                    if not okAll then
+                        for _, img in ipairs(created) do
+                            destroyImage(img)
+                        end
+                        return nil, errMsg
+                    end
+                end
+            end
+            return imgMap, nil
         end
         local function collectBakeItems(parts)
             local items = {}
@@ -6511,6 +6590,14 @@ CONFIG._skin = (function()
                 return nil, false
             end
             rec.appliedContent = content
+            local okAM, am = pcall(function()
+                return sa.ColorMap
+            end)
+            if okAM then
+                rec.appliedMap = am
+                rec.hasAppliedMap = true
+            end
+            recordContentSig(rec, sa)
             return rec, true
         end
         local function applyGroupImage(g, img)
@@ -6559,21 +6646,37 @@ CONFIG._skin = (function()
                 if #entry.records > 0 then
                     restoreEntry(entry)
                 end
-                local records, applied = applyBakedImages(items, cached)
-                if applied > 0 then
-                    entry.records = records
-                    entry.images = cached
-                    entry.done = true
-                    entry.pending = false
-                    S.customFailAt = 0
-                    S.customFailN = 0
-                    bakeCacheTouch(ckey)
-                    S.customStatus = "флаг: из кэша, деталей " .. applied
-                    log("custom: " .. S.customStatus .. " [" .. targetName .. "]")
-                    return
+                if entry.images and next(entry.images) ~= nil then
+                    entryReleaseImages(entry)
                 end
-                if #records > 0 then
+                local service = game:GetService("AssetService")
+                local imgMap, imgErr = createAtlasImages(cached, items, service)
+                if imgMap then
+                    local records, applied = applyBakedImages(items, imgMap)
+                    if applied > 0 then
+                        entry.records = records
+                        entry.images = imgMap
+                        entry.done = true
+                        entry.verifyUntil = os.clock() + 0.3
+                        entry.pending = false
+                        entry.lastSeen = os.clock()
+                        S.customFailAt = 0
+                        S.customFailN = 0
+                        if S.customTarget == target then
+                            S.customImageKey = key
+                        end
+                        bakeCacheTouch(ckey)
+                        entrySetStatus(entry, target, "флаг: из кэша, деталей " .. applied)
+                        log("custom: " .. S.customStatus .. " [" .. targetName .. "]")
+                        trace("apply cache " .. targetName .. " det=" .. applied)
+                        return
+                    end
                     restoreRecords(records)
+                    for _, img in pairs(imgMap) do
+                        destroyImage(img)
+                    end
+                elseif imgErr then
+                    trace("cache-fail " .. targetName .. " " .. tostring(imgErr))
                 end
             end
             if #items == 0 then
@@ -6582,6 +6685,9 @@ CONFIG._skin = (function()
             end
             if #entry.records > 0 then
                 restoreEntry(entry)
+            end
+            if entry.images and next(entry.images) ~= nil then
+                entryReleaseImages(entry)
             end
             local groups, neededMaps = {}, {}
             for _, item in ipairs(items) do
@@ -6602,125 +6708,12 @@ CONFIG._skin = (function()
                 S.skinDiskBad = diskBad
             end
             local hasDisk = not diskBad[cid] and skinDisk.exists(cid)
-            local diskAttempted = hasDisk
-            if hasDisk then
-                local parsed, perr = skinDisk.load(cid, targetName, flagCode, neededMaps)
-                local diskRecords, diskApplied, diskErr, diskImgs = {}, 0, nil, {}
-                local diskImgMap, migList = {}, {}
-                if parsed then
-                    local service = game:GetService("AssetService")
-                    for _, at in ipairs(parsed.atlases) do
-                        if target.Parent == nil then
-                            diskErr = "оружие пропало"
-                            break
-                        end
-                        local g = groups[at.map]
-                        if g then
-                            local decoded, derr, packed
-                            if at.rle then
-                                decoded, derr = skinDisk.decodeRle(at.rle, at.w, at.h)
-                            else
-                                decoded, derr, packed = skinDisk.decode(at.b64, at.w, at.h)
-                            end
-                            if not decoded then
-                                diskErr = derr
-                                break
-                            end
-                            local imgOk, img = pcall(function()
-                                return service:CreateEditableImage({ Size = Vector2.new(at.w, at.h) })
-                            end)
-                            if not imgOk or not img then
-                                imgOk, img = pcall(function()
-                                    return service:CreateEditableImageAsync(Content.fromUri(at.map))
-                                end)
-                            end
-                            local useOk = false
-                            if imgOk and img then
-                                local isz = img.Size
-                                if isz.X == at.w and isz.Y == at.h then
-                                    useOk = pcall(function()
-                                        img:WritePixelsBuffer(Vector2.new(0, 0), isz, decoded)
-                                    end)
-                                end
-                            end
-                            if useOk then
-                                diskImgs[#diskImgs + 1] = img
-                                local recs, applied = applyGroupImage(g, img)
-                                for _, rec in ipairs(recs) do
-                                    diskRecords[#diskRecords + 1] = rec
-                                end
-                                if applied > 0 then
-                                    diskApplied = diskApplied + applied
-                                    diskImgMap[at.map] = img
-                                    if parsed.old then
-                                        migList[#migList + 1] = {
-                                            map = at.map, w = at.w, h = at.h,
-                                            data = decoded, packed = packed,
-                                        }
-                                    end
-                                else
-                                    diskErr = "ColorMapContent не применился"
-                                    break
-                                end
-                            else
-                                if img then
-                                    destroyImage(img)
-                                end
-                                diskErr = "EditableImage " .. at.w .. "x" .. at.h
-                                break
-                            end
-                        end
-                    end
-                else
-                    diskErr = perr or "не прочитан"
-                end
-                if not diskErr and diskApplied > 0 then
-                    entry.records = diskRecords
-                    entry.images = diskImgMap
-                    entry.done = true
-                    entry.pending = false
-                    S.customFailAt = 0
-                    S.customFailN = 0
-                    S.bakeFailedKey = nil
-                    diskBad[cid] = nil
-                    if S.customTarget == target then
-                        S.customImageKey = key
-                    end
-                    bakeCachePut(ckey, diskImgMap)
-                    S.customStatus = "флаг: из skins/" .. cid .. ".txt, деталей " .. diskApplied
-                    log(string.format("custom: %s за %.1f с [%s]", S.customStatus,
-                        os.clock() - now0, targetName))
-                    if parsed.old and #migList > 0 then
-                        local migrate = S.skinMigrate
-                        if not migrate then
-                            migrate = {}
-                            S.skinMigrate = migrate
-                        end
-                        if not migrate[cid] then
-                            migrate[cid] = true
-                            task.spawn(function()
-                                task.wait()
-                                local okCall, saved = pcall(skinDisk.save, cid, targetName, flagCode, migList)
-                                if not (okCall and saved) then
-                                    migrate[cid] = nil
-                                else
-                                    log("custom: skins/" .. cid .. ".txt переписан в быстрый формат")
-                                end
-                            end)
-                        end
-                    end
-                    return
-                end
-                restoreRecords(diskRecords)
-                for _, img in ipairs(diskImgs) do
-                    destroyImage(img)
-                end
-                diskBad[cid] = true
-                hasDisk = false
-                log("custom: флаг: skins/" .. cid .. ".txt не подошёл ("
-                    .. tostring(diskErr or "0 деталей") .. "), запекаю заново")
+            if S.bakeBusy and S.bakeCkey == ckey then
+                entry.waiting = true
+                entrySetStatus(entry, target, "флаг: ожидание")
+                return
             end
-            if not diskAttempted then
+            if not hasDisk then
                 local starts = S.bakeStarts or {}
                 local recent = {}
                 for _, t in ipairs(starts) do
@@ -6739,14 +6732,17 @@ CONFIG._skin = (function()
             S.bakeId = (S.bakeId or 0) + 1
             local myId = S.bakeId
             entry.pending = true
+            entry.waiting = false
             S.bakeBusy = true
             S.bakeJobId = myId
-            entrySetStatus(entry, target, "флаг: запекаю")
-            log("custom: флаг: старт [" .. targetName .. "] деталей=" .. #items)
+            S.bakeCkey = ckey
+            entrySetStatus(entry, target,
+                hasDisk and ("флаг: читаю skins/" .. cid .. ".txt") or "флаг: запекаю")
+            trace("start " .. (hasDisk and "disk " or "bake ") .. targetName .. " items=" .. #items)
             task.spawn(function()
                 local created = {}
                 local allRecords = entry.records
-                local imgMap, saveList = {}, {}
+                local imgMap, saveList, pixMap = {}, {}, {}
                 local appliedTotal = 0
                 local abortLogged = false
                 local function stale()
@@ -6762,13 +6758,16 @@ CONFIG._skin = (function()
                     if not abortLogged then
                         abortLogged = true
                         log("custom: флаг: прервано (смена оружия или настроек)")
+                        trace("abort " .. targetName)
                     end
                 end
                 local function finishPending()
                     entry.pending = false
+                    entry.waiting = false
                     if S.bakeJobId == myId then
                         S.bakeBusy = false
                         S.bakeJobId = nil
+                        S.bakeCkey = nil
                     end
                 end
                 local function rollbackJob()
@@ -6787,9 +6786,146 @@ CONFIG._skin = (function()
                     end
                 end
                 local ok, err = pcall(function()
+                    local service = game:GetService("AssetService")
+                    if hasDisk then
+                        local diskErr = nil
+                        local diskApplied = 0
+                        local diskImgMap, migList, cachePixMap = {}, {}, {}
+                        local parsed, perr = skinDisk.load(cid, targetName, flagCode, neededMaps)
+                        if parsed then
+                            local atlases = parsed.atlases
+                            for ai = 1, #atlases do
+                                if stale() then
+                                    rollbackJob()
+                                    logAbort()
+                                    return
+                                end
+                                local at = atlases[ai]
+                                local g = groups[at.map]
+                                if g then
+                                    local decoded, derr, packed
+                                    if at.rle then
+                                        decoded, derr = skinDisk.decodeRle(at.rle, at.w, at.h)
+                                    else
+                                        decoded, derr, packed = skinDisk.decode(at.b64, at.w, at.h)
+                                    end
+                                    if not decoded then
+                                        diskErr = derr
+                                        break
+                                    end
+                                    pause()
+                                    local imgOk, img = pcall(function()
+                                        return service:CreateEditableImage({ Size = Vector2.new(at.w, at.h) })
+                                    end)
+                                    if not imgOk or not img then
+                                        imgOk, img = pcall(function()
+                                            return service:CreateEditableImageAsync(Content.fromUri(at.map))
+                                        end)
+                                    end
+                                    local useOk = false
+                                    if imgOk and img then
+                                        local isz = img.Size
+                                        if isz.X == at.w and isz.Y == at.h then
+                                            useOk = pcall(function()
+                                                img:WritePixelsBuffer(Vector2.new(0, 0), isz, decoded)
+                                            end)
+                                        end
+                                    end
+                                    if useOk then
+                                        created[#created + 1] = img
+                                        local recs, applied = applyGroupImage(g, img)
+                                        for _, rec in ipairs(recs) do
+                                            allRecords[#allRecords + 1] = rec
+                                        end
+                                        if applied > 0 then
+                                            diskApplied = diskApplied + applied
+                                            diskImgMap[at.map] = img
+                                            cachePixMap[at.map] = { w = at.w, h = at.h, data = decoded }
+                                            if parsed.old then
+                                                migList[#migList + 1] = {
+                                                    map = at.map, w = at.w, h = at.h,
+                                                    data = decoded, packed = packed,
+                                                }
+                                            end
+                                            entrySetStatus(entry, target, "флаг: skins/" .. cid
+                                                .. ".txt, " .. diskApplied .. " деталей")
+                                        else
+                                            diskErr = "ColorMapContent не применился"
+                                            break
+                                        end
+                                    else
+                                        if img then
+                                            destroyImage(img)
+                                        end
+                                        diskErr = "EditableImage " .. at.w .. "x" .. at.h
+                                        break
+                                    end
+                                end
+                                pause()
+                            end
+                        else
+                            diskErr = perr or "не прочитан"
+                        end
+                        if stale() then
+                            rollbackJob()
+                            logAbort()
+                            return
+                        end
+                        if not diskErr and diskApplied > 0 then
+                            created = {}
+                            finishPending()
+                            entry.records = allRecords
+                            entry.images = diskImgMap
+                            entry.done = true
+                            entry.verifyUntil = os.clock() + 0.3
+                            entry.lastSeen = os.clock()
+                            S.customFailAt = 0
+                            S.customFailN = 0
+                            S.bakeFailedKey = nil
+                            diskBad[cid] = nil
+                            if S.customTarget == target then
+                                S.customImageKey = key
+                            end
+                            bakeCachePut(ckey, cachePixMap)
+                            entrySetStatus(entry, target, "флаг: из skins/" .. cid
+                                .. ".txt, деталей " .. diskApplied)
+                            log(string.format("custom: %s за %.1f с [%s]", S.customStatus,
+                                os.clock() - now0, targetName))
+                            trace("apply disk " .. targetName .. " det=" .. diskApplied
+                                .. " old=" .. tostring(parsed.old))
+                            if parsed.old and #migList > 0 then
+                                local migrate = S.skinMigrate
+                                if not migrate then
+                                    migrate = {}
+                                    S.skinMigrate = migrate
+                                end
+                                if not migrate[cid] then
+                                    migrate[cid] = true
+                                    task.spawn(function()
+                                        task.wait()
+                                        local okCall, saved = pcall(skinDisk.save, cid, targetName, flagCode, migList)
+                                        if not (okCall and saved) then
+                                            migrate[cid] = nil
+                                        else
+                                            log("custom: skins/" .. cid .. ".txt переписан в быстрый формат")
+                                        end
+                                    end)
+                                end
+                            end
+                            return
+                        end
+                        restoreRecords(allRecords)
+                        entry.records = {}
+                        allRecords = entry.records
+                        cleanup()
+                        diskBad[cid] = true
+                        log("custom: флаг: skins/" .. cid .. ".txt не подошёл ("
+                            .. tostring(diskErr or "0 деталей") .. "), запекаю заново")
+                        trace("disk-fail " .. cid .. " " .. tostring(diskErr))
+                        entrySetStatus(entry, target, "флаг: запекаю")
+                    end
                     local flag = BAKE_FLAGS[flagIndex] or BAKE_FLAGS[1]
                     local spec = prepareFlag(flag)
-                    local service = game:GetService("AssetService")
                     local camCF = cam.CFrame
                     if #items == 0 then
                         error("нет деталей с ColorMap", 0)
@@ -6936,6 +7072,7 @@ CONFIG._skin = (function()
                             if applied > 0 then
                                 appliedTotal = appliedTotal + applied
                                 imgMap[g.map] = img
+                                pixMap[g.map] = { w = W, h = H, data = dst }
                                 saveList[#saveList + 1] = { map = g.map, w = W, h = H, data = dst }
                                 groupsDone = groupsDone + 1
                                 entrySetStatus(entry, target, "флаг: " .. groupsDone .. "/" .. #order
@@ -6963,6 +7100,7 @@ CONFIG._skin = (function()
                         S.customFailAt = os.clock() + math.min(0.5 * 2 ^ (fails - 1), 5)
                         entrySetStatus(entry, target, "ошибка: " .. tostring(imgErr or "ColorMapContent не применился"))
                         log("custom: флаг " .. S.customStatus)
+                        trace("bake-fail " .. targetName .. " " .. tostring(imgErr))
                         return
                     end
                     created = {}
@@ -6970,7 +7108,9 @@ CONFIG._skin = (function()
                     entry.records = allRecords
                     entry.images = imgMap
                     entry.done = true
-                    bakeCachePut(ckey, imgMap)
+                    entry.verifyUntil = os.clock() + 0.3
+                    entry.lastSeen = os.clock()
+                    bakeCachePut(ckey, pixMap)
                     S.customFailAt = 0
                     S.customFailN = 0
                     S.bakeFailedKey = nil
@@ -6987,6 +7127,8 @@ CONFIG._skin = (function()
                         .. " деталей" .. extra)
                     log(string.format("custom: %s за %.1f с [%s]", S.customStatus,
                         os.clock() - now0, targetName))
+                    trace("apply bake " .. targetName .. " det=" .. appliedTotal
+                        .. " atl=" .. doneGroups .. " t=" .. string.format("%.1f", os.clock() - now0))
                     if #saveList > 0 then
                         local toSave = saveList
                         task.spawn(function()
@@ -7011,6 +7153,7 @@ CONFIG._skin = (function()
                         S.customFailAt = os.clock() + math.min(0.5 * 2 ^ (fails - 1), 5)
                         entrySetStatus(entry, target, "ошибка: " .. tostring(err))
                         log("custom: флаг " .. S.customStatus)
+                        trace("bake-error " .. targetName .. " " .. tostring(err))
                     end
                 end
             end)
@@ -7028,8 +7171,9 @@ CONFIG._skin = (function()
             bakeFlag(target, parts, maxVol, key, flagIndex, cam or Workspace.CurrentCamera, entry)
         end
         local WHITE_COLOR = Color3.new(1, 1, 1)
-        local function enforceEntry(entry)
+        local function enforceEntry(entry, checkContent)
             local list = entry.records
+            local fixed = 0
             for i = 1, #list do
                 local rec = list[i]
                 local part, sa = rec.part, rec.sa
@@ -7040,36 +7184,51 @@ CONFIG._skin = (function()
                 if rec.appliedContent ~= nil then
                     if sa.Color ~= WHITE_COLOR then
                         needFix = true
-                    else
+                    elseif rec.hasAppliedMap and sa.ColorMap ~= rec.appliedMap then
+                        needFix = true
+                    elseif checkContent then
                         local okCur, cur = pcall(function()
                             return sa.ColorMapContent
                         end)
-                        if okCur and cur == nil then
-                            needFix = true
-                        elseif rec.contentCmp and (not okCur or cur ~= rec.appliedContent) then
+                        if not okCur or cur == nil or not contentMatches(rec, cur) then
                             needFix = true
                         end
                     end
                 elseif rec.appliedUrl ~= nil then
-                    local okRead, curMap = pcall(function()
-                        return sa.ColorMap
-                    end)
-                    if sa.Color ~= WHITE_COLOR or (okRead and curMap ~= rec.appliedUrl) then
+                    if sa.Color ~= WHITE_COLOR or sa.ColorMap ~= rec.appliedUrl then
                         needFix = true
                     end
                 end
                 if needFix then
                     local okSet = pcall(function()
-                        sa.Color = WHITE_COLOR
                         if rec.appliedContent ~= nil then
+                            sa.Color = WHITE_COLOR
                             sa.ColorMapContent = rec.appliedContent
                         else
+                            sa.Color = WHITE_COLOR
                             sa.ColorMap = rec.appliedUrl
                         end
                     end)
                     if not okSet then
                         return false
                     end
+                    fixed = fixed + 1
+                    if rec.appliedContent ~= nil and rec.hasAppliedMap then
+                        local okM, m = pcall(function()
+                            return sa.ColorMap
+                        end)
+                        if okM then
+                            rec.appliedMap = m
+                        end
+                    end
+                end
+            end
+            if fixed > 0 then
+                local now = os.clock()
+                if now - (entry.lastFixTrace or 0) > 0.5 then
+                    entry.lastFixTrace = now
+                    trace("fix " .. tostring(entry.model and entry.model.Name) .. " n=" .. fixed
+                        .. (checkContent and " force" or ""))
                 end
             end
             return true
@@ -7081,28 +7240,62 @@ CONFIG._skin = (function()
             while i <= #entries do
                 local e = entries[i]
                 local model = e.model
+                local drop = false
                 if model ~= nil and model.Parent ~= nil then
                     e.lostAt = nil
-                    i = i + 1
+                    if model ~= S.customTarget and not e.pending and e.lastSeen ~= nil
+                        and now - e.lastSeen > 20 then
+                        drop = true
+                    end
                 else
                     if e.lostAt == nil then
                         e.lostAt = now
                     end
                     if model == nil or now - e.lostAt >= 0.3 then
-                        if map[model] == e then
-                            map[model] = nil
+                        drop = true
+                    end
+                end
+                if drop then
+                    if map[model] == e then
+                        map[model] = nil
+                    end
+                    if S.customParts == e.records then
+                        S.customParts = {}
+                    end
+                    if S.customTarget == model then
+                        S.customTarget = nil
+                    end
+                    restoreEntry(e)
+                    entryReleaseImages(e)
+                    for j = #entries, 1, -1 do
+                        if entries[j] == e then
+                            table.remove(entries, j)
+                            break
                         end
-                        if S.customParts == e.records then
-                            S.customParts = {}
-                        end
-                        if S.customTarget == model then
-                            S.customTarget = nil
-                        end
+                    end
+                    trace("prune " .. tostring(model and model.Name))
+                else
+                    i = i + 1
+                end
+            end
+        end
+        local function releaseDeadEntries(activeTarget)
+            local entries = S.customEntries
+            for i = 1, #entries do
+                local e = entries[i]
+                local m = e.model
+                if m ~= nil and m ~= activeTarget and m.Parent == nil then
+                    if #e.records > 0 then
                         restoreEntry(e)
+                    end
+                    if e.images and next(e.images) ~= nil then
                         entryReleaseImages(e)
-                        table.remove(entries, i)
-                    else
-                        i = i + 1
+                    end
+                    if e.done then
+                        e.done = false
+                    end
+                    if S.customParts == e.records then
+                        S.customParts = {}
                     end
                 end
             end
@@ -7129,13 +7322,13 @@ CONFIG._skin = (function()
             end
             entry = {
                 model = target, key = key, records = {}, images = {},
-                done = false, pending = false, lostAt = nil,
+                done = false, pending = false, waiting = false, lostAt = nil, lastSeen = os.clock(),
             }
             map[target] = entry
             S.customEntries[#S.customEntries + 1] = entry
             return entry
         end
-        local function updateCustomImpl(cam)
+        local function updateCustomRun(cam)
             local now = os.clock()
             pruneCustomEntries(now)
             if not CONFIG.skin_custom_enabled then
@@ -7163,8 +7356,10 @@ CONFIG._skin = (function()
                     S.customParts = {}
                     S.customLostAt = now
                 end
+                releaseDeadEntries(nil)
                 return
             end
+            releaseDeadEntries(target)
             local isNewTarget = S.customTarget ~= target
             if isNewTarget then
                 S.customTarget = target
@@ -7176,25 +7371,56 @@ CONFIG._skin = (function()
             if not entry or entry.key ~= key then
                 entry = getEntry(target, key)
             end
+            entry.lastSeen = now
             S.customParts = entry.records
+            local force = isNewTarget
             if entry.done then
-                if enforceEntry(entry) then
+                local verify = force
+                if not verify then
+                    local vu = entry.verifyUntil
+                    if vu ~= nil then
+                        if now <= vu then
+                            verify = true
+                        else
+                            entry.verifyUntil = nil
+                        end
+                    end
+                    if not verify and now >= (entry.nextVerify or 0) then
+                        verify = true
+                    end
+                end
+                if enforceEntry(entry, verify) then
+                    if verify then
+                        entry.nextVerify = now + 0.25
+                    end
+                    if force then
+                        trace("done-force " .. tostring(target.Name) .. " recs=" .. #entry.records)
+                    end
                     return
                 end
+                trace("enforce-fail " .. tostring(target.Name))
                 restoreEntry(entry)
                 entryReleaseImages(entry)
                 entry.records = {}
                 entry.images = {}
                 entry.done = false
                 entry.pending = false
+                entry.verifyUntil = nil
+                entry.nextVerify = nil
                 S.customParts = entry.records
                 isNewTarget = true
                 S.customFailN = 0
                 S.customFailAt = 0
             end
             if entry.pending then
-                enforceEntry(entry)
+                enforceEntry(entry, false)
                 return
+            end
+            if entry.waiting then
+                if S.bakeBusy then
+                    return
+                end
+                entry.waiting = false
             end
             local needApply = false
             if isNewTarget then
@@ -7221,11 +7447,23 @@ CONFIG._skin = (function()
                 if entry.done then
                     S.customFailN = 0
                     S.customFailAt = 0
+                    trace("applied " .. tostring(target.Name) .. " recs=" .. #entry.records)
                 elseif not entry.pending then
                     local fails = (S.customFailN or 0) + 1
                     S.customFailN = fails
                     S.customFailAt = now + math.min(0.4 * 2 ^ (fails - 1), 4)
                 end
+            end
+        end
+        local function updateCustomImpl(cam)
+            if S.customBusy then
+                return
+            end
+            S.customBusy = true
+            local ok, err = pcall(updateCustomRun, cam)
+            S.customBusy = false
+            if not ok then
+                trace("update-err " .. tostring(err))
             end
         end
         return updateCustomImpl
@@ -7997,34 +8235,17 @@ end)()
 
 do
     local page = pages[8]
-
-    local warningCard = Instance.new("Frame")
-    warningCard.Position = UDim2.fromOffset(0, 0)
-    warningCard.Size = UDim2.fromOffset(CONTENT_W, 58)
-    warningCard.BackgroundColor3 = Color3.fromRGB(54, 38, 24)
-    warningCard.BorderSizePixel = 0
-    warningCard.Parent = page
-    addCorner(warningCard, 10)
-    addStroke(warningCard, Color3.fromRGB(255, 170, 60), 1, 0.35)
-
-    makeLabel(warningCard, "⚠️ БЕТА-ФУНКЦИЯ", 12, 6, CONTENT_W - 24, 18, 11, Color3.fromRGB(255, 190, 90), FONT_BOLD)
-    local warningText = makeLabel(warningCard,
-        "Эта функция находится в бете. Возможны баги и пропадание текстур.",
-        12, 24, CONTENT_W - 24, 28, 9, COLOR_TEXT, FONT)
-    warningText.TextWrapped = true
-    warningText.TextYAlignment = Enum.TextYAlignment.Top
-
-    makeToggle(page, 0, 64, CONTENT_W, "Текстура на оружии", "skin_custom_enabled", CONFIG._skin.sync)
+    makeToggle(page, 0, 0, CONTENT_W, "Текстура на оружии", "skin_custom_enabled", CONFIG._skin.sync)
     local updateCustomFields = function() end
-    makeChoice(page, 0, 94, CONTENT_W, "Вид", "skin_custom_kind", { "ФЛАГ", "КАРТИНКА" }, function()
+    makeChoice(page, 0, 30, CONTENT_W, "Вид", "skin_custom_kind", { "ФЛАГ", "КАРТИНКА" }, function()
         updateCustomFields()
         CONFIG._skin.sync()
     end)
-    local flagRow = makeChoice(page, 0, 130, CONTENT_W, "Флаг", "skin_custom_flag",
+    local flagRow = makeChoice(page, 0, 66, CONTENT_W, "Флаг", "skin_custom_flag",
         { "УКРАИНА", "РОССИЯ", "БЕЛАРУСЬ", "ГЕРМАНИЯ", "ПОЛЬША", "ФРАНЦИЯ", "ИТАЛИЯ", "НИДЕРЛАНДЫ" }, CONFIG._skin.sync)
-    local imageLabel = makeLabel(page, "Картинка", 0, 130, 110, 30, 12, COLOR_DIM, FONT)
+    local imageLabel = makeLabel(page, "Картинка", 0, 66, 110, 30, 12, COLOR_DIM, FONT)
     local textureBox = Instance.new("TextBox")
-    textureBox.Position = UDim2.fromOffset(116, 130)
+    textureBox.Position = UDim2.fromOffset(116, 66)
     textureBox.Size = UDim2.fromOffset(CONTENT_W - 116, 30)
     textureBox.BackgroundColor3 = Color3.fromRGB(36, 36, 47)
     textureBox.BorderSizePixel = 0
@@ -8067,7 +8288,7 @@ do
         end
     end
     updateCustomFields()
-    local customNote = makeLabel(page, "ФЛАГ: цвета красятся прямо в текстуры оружия по его форме, как его видит камера (атласы применяются по мере готовности, повторно — из кэша). КАРТИНКА: положи .png/.jpg в workspace/FLauncherRB_textures и впиши имя без расширения или числовой ID ассета. Файл <имя>_<ID атласа>.png ляжет на все детали с этим атласом (ID виден в ColorMap детали), <имя>_<ИмяДетали>.png на одну деталь, а общий <имя>.png на четыре самые крупные детали.", 0, 172, CONTENT_W, 130, 9, COLOR_DIM, FONT)
+    local customNote = makeLabel(page, "ФЛАГ: цвета красятся прямо в текстуры оружия по его форме, как его видит камера (атласы применяются по мере готовности, повторно — из кэша). КАРТИНКА: положи .png/.jpg в workspace/FLauncherRB_textures и впиши имя без расширения или числовой ID ассета. Файл <имя>_<ID атласа>.png ляжет на все детали с этим атласом (ID виден в ColorMap детали), <имя>_<ИмяДетали>.png на одну деталь, а общий <имя>.png на четыре самые крупные детали.", 0, 108, CONTENT_W, 90, 9, COLOR_DIM, FONT)
     customNote.TextWrapped = true
     customNote.TextYAlignment = Enum.TextYAlignment.Top
 end
@@ -8809,10 +9030,10 @@ do
     end
 
     function CONFIG._u.normalizeFov(value)
-        if type(value) ~= "number" or value ~= value or value < 70 or value > 130 then
+        if type(value) ~= "number" or value ~= value then
             return 70
         end
-        return value
+        return math.clamp(value, 1, 120)
     end
 
     function CONFIG._u.getInventoryModule()
@@ -9477,6 +9698,7 @@ local function onFrame(dt)
         chestPos, charLook = getChestAnchor(localChar, now)
     end
     if chestPos then
+        CONFIG._u.fovLock = nil
         if not bodycamWasOn then
             savedFov = CONFIG._u.normalizeFov(cam.FieldOfView)
         end
@@ -9502,6 +9724,7 @@ local function onFrame(dt)
         elseif CONFIG.vis_fov_lock then
             lockFov = 70
         end
+        CONFIG._u.fovLock = lockFov
         if lockFov then
             if not visFovWasOn then
                 savedVisFov = CONFIG._u.normalizeFov(cam.FieldOfView)
@@ -9509,6 +9732,26 @@ local function onFrame(dt)
             end
             if cam.FieldOfView ~= lockFov then
                 cam.FieldOfView = lockFov
+            end
+            if CONFIG._u.fovCam ~= cam then
+                if CONFIG._u.fovConn then
+                    pcall(function() CONFIG._u.fovConn:Disconnect() end)
+                    CONFIG._u.fovConn = nil
+                end
+                CONFIG._u.fovCam = cam
+                local okConn, conn = pcall(function()
+                    return cam:GetPropertyChangedSignal("FieldOfView"):Connect(function()
+                        local want = CONFIG._u.fovLock
+                        if want ~= nil and CONFIG._u.fovCam == cam and cam.Parent ~= nil then
+                            if cam.FieldOfView ~= want then
+                                pcall(function() cam.FieldOfView = want end)
+                            end
+                        end
+                    end)
+                end)
+                if okConn then
+                    CONFIG._u.fovConn = conn
+                end
             end
         elseif visFovWasOn then
             visFovWasOn = false
@@ -9870,6 +10113,12 @@ local function destroy()
     end
     setLocalCharHidden(nil, false)
     resetAimState()
+    CONFIG._u.fovLock = nil
+    if CONFIG._u.fovConn then
+        pcall(function() CONFIG._u.fovConn:Disconnect() end)
+        CONFIG._u.fovConn = nil
+    end
+    CONFIG._u.fovCam = nil
     if bodycamWasOn and savedFov then
         local cam = Workspace.CurrentCamera
         if cam then
